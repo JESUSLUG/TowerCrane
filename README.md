@@ -1,5 +1,5 @@
 # TowerCrane
-<img width="1024" height="572" alt="image" src="https://github.com/user-attachments/assets/846952e0-d940-43fb-943f-fc3892849f04" />
+<img width="1024" alt="TowerCrane — GitOps for Infrastructure as Code" src="docs/assets/towercrane-logo.png" />
 
 TowerCrane is an early, open-source and self-hosted project that aims to bring a GitOps workflow to infrastructure as code.
 
