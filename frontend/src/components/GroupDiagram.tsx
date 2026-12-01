@@ -32,7 +32,7 @@ const PALETTE: Record<DiagramColor, string> = {
   pink: '#DB2777',
   gray: '#6B7280',
 }
-const DEFAULT_NODE = '#5B21B6' // primary
+const DEFAULT_NODE = '#7C3AED' // primary
 const COLOR_LINE = '#E6E1F2'
 const COLOR_EDGE = '#8B84A3'
 

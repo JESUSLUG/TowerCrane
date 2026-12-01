@@ -1,5 +1,5 @@
 import { ReactNode } from 'react'
-import { Boxes } from 'lucide-react'
+import { LogoTile } from './ui/Logo'
 
 /** Centered card layout shared by the sign-in, setup, invitation and callback pages. */
 export function AuthShell({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
@@ -8,9 +8,7 @@ export function AuthShell({ title, subtitle, children }: { title: string; subtit
       <div className="w-full max-w-md animate-fade-in">
         <div className="rounded-2xl border border-line bg-surface p-8 shadow-pop">
           <div className="mb-7 text-center">
-            <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-primary">
-              <Boxes className="h-6 w-6 text-white" />
-            </div>
+            <LogoTile className="mx-auto mb-4 h-14 w-14 rounded-xl" />
             <h1 className="text-2xl font-bold tracking-tight text-ink">{title}</h1>
             {subtitle && <p className="mt-2 text-sm text-muted">{subtitle}</p>}
           </div>

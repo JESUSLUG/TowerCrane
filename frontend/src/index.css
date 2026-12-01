@@ -3,9 +3,11 @@
 @tailwind utilities;
 
 /*
- * Option A · Lavender Light. Values are RGB channels so Tailwind can apply
- * opacity (bg-primary/20). Purple = brand and primary action; yellow = a
- * person has to decide; red = irreversible or failed; green = all good.
+ * Option A · Lavender Light, tuned to the brand kit (Canva pages 4 and 5):
+ * navy #1E1B4B for text and navigation, violet #7C3AED as the brand color.
+ * Values are RGB channels so Tailwind can apply opacity (bg-primary/20).
+ * Purple = brand and primary action; yellow = a person has to decide;
+ * red = irreversible or failed; green = all good.
  */
 :root {
   color-scheme: light;
@@ -15,13 +17,15 @@
   --c-subtle: 241 239 245;        /* #F1EFF5 hover, code, inert */
   --c-line: 230 225 242;          /* #E6E1F2 */
   --c-line-strong: 214 206 234;   /* #D6CEEA control borders */
-  --c-ink: 28 22 49;              /* #1C1631 text */
+  --c-ink: 30 27 75;              /* #1E1B4B text (brand navy) */
   --c-muted: 94 88 115;           /* #5E5873 secondary text (5.9:1 on white) */
 
-  --c-primary: 91 33 182;         /* #5B21B6 */
-  --c-primary-hover: 76 29 149;   /* #4C1D95 */
-  --c-primary-soft: 237 231 251;  /* #EDE7FB */
-  --c-primary-ink: 76 29 149;     /* #4C1D95 text on primary-soft */
+  --c-primary: 124 58 237;        /* #7C3AED brand violet (white text 5.7:1) */
+  --c-primary-hover: 109 40 217;  /* #6D28D9 */
+  --c-primary-soft: 237 233 254;  /* #EDE9FE */
+  --c-primary-ink: 91 33 182;     /* #5B21B6 text on primary-soft */
+
+  --c-nav: 30 27 75;              /* #1E1B4B sidebar and mobile top bar */
 
   --c-attention: 250 204 21;      /* #FACC15 always with ink text */
   --c-attention-hover: 234 179 8; /* #EAB308 */

@@ -39,7 +39,7 @@ const NODE_WIDTH = 250
 const NODE_HEIGHT = 76
 
 // Graph colors match the design tokens in src/index.css (React Flow needs literal values).
-const COLOR_PRIMARY = '#5B21B6'
+const COLOR_PRIMARY = '#7C3AED'
 const COLOR_MUTED = '#5E5873'
 const COLOR_SUCCESS = '#1F7A4D'
 const COLOR_LINE = '#E6E1F2'
