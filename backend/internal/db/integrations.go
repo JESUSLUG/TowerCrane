@@ -73,6 +73,20 @@ func (s *IntegrationStore) CreateTables() error {
 		cloud_account_id UUID NOT NULL REFERENCES cloud_accounts(id) ON DELETE CASCADE,
 		PRIMARY KEY (repository_id, cloud_account_id)
 	);
+
+	-- Emergency: an admin points a Group at another cloud account than its
+	-- manifest names. Dropped once the manifest names another account
+	-- (declared_account no longer matches): the manifest is the truth again.
+	CREATE TABLE IF NOT EXISTS cloud_account_overrides (
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		group_name VARCHAR(255) NOT NULL,
+		cloud_account_id UUID NOT NULL REFERENCES cloud_accounts(id) ON DELETE CASCADE,
+		declared_account VARCHAR(255) NOT NULL,
+		reason TEXT NOT NULL,
+		created_by VARCHAR(255) NOT NULL,
+		created_at TIMESTAMP NOT NULL,
+		PRIMARY KEY (repository_id, group_name)
+	);
 	`)
 	if err != nil {
 		return err
@@ -421,4 +435,57 @@ func (s *IntegrationStore) SetRepositoryCloudAccounts(repoID string, accountIDs 
 		}
 	}
 	return tx.Commit()
+}
+
+// CloudAccountOverride is an admin's emergency change of the cloud account a
+// Group runs with.
+type CloudAccountOverride struct {
+	RepositoryID string `json:"-"`
+	Group        string `json:"group"`
+	// CloudAccountID / CloudAccount: the account used instead.
+	CloudAccountID string `json:"cloud_account_id"`
+	CloudAccount   string `json:"cloud_account"`
+	// DeclaredAccount is what the Group's manifest named when the override
+	// was made.
+	DeclaredAccount string    `json:"declared_account"`
+	Reason          string    `json:"reason"`
+	CreatedBy       string    `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// CloudAccountOverrides lists a repository's overrides by group.
+func (s *IntegrationStore) CloudAccountOverrides(repoID string) (map[string]*CloudAccountOverride, error) {
+	rows, err := s.db.Query(`SELECT o.repository_id, o.group_name, o.cloud_account_id, a.name, o.declared_account, o.reason, o.created_by, o.created_at
+		FROM cloud_account_overrides o JOIN cloud_accounts a ON a.id = o.cloud_account_id
+		WHERE o.repository_id = $1`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*CloudAccountOverride{}
+	for rows.Next() {
+		o := &CloudAccountOverride{}
+		if err := rows.Scan(&o.RepositoryID, &o.Group, &o.CloudAccountID, &o.CloudAccount, &o.DeclaredAccount, &o.Reason, &o.CreatedBy, &o.CreatedAt); err != nil {
+			return nil, err
+		}
+		out[o.Group] = o
+	}
+	return out, rows.Err()
+}
+
+// SetCloudAccountOverride creates or replaces a Group's override.
+func (s *IntegrationStore) SetCloudAccountOverride(o *CloudAccountOverride) error {
+	_, err := s.db.Exec(`INSERT INTO cloud_account_overrides
+		(repository_id, group_name, cloud_account_id, declared_account, reason, created_by, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (repository_id, group_name) DO UPDATE SET cloud_account_id = $3, declared_account = $4,
+			reason = $5, created_by = $6, created_at = $7`,
+		o.RepositoryID, o.Group, o.CloudAccountID, o.DeclaredAccount, o.Reason, o.CreatedBy, o.CreatedAt)
+	return err
+}
+
+// DeleteCloudAccountOverride removes a Group's override (back to its manifest).
+func (s *IntegrationStore) DeleteCloudAccountOverride(repoID, group string) error {
+	_, err := s.db.Exec(`DELETE FROM cloud_account_overrides WHERE repository_id = $1 AND group_name = $2`, repoID, group)
+	return err
 }

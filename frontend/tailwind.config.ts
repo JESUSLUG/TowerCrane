@@ -55,8 +55,17 @@ export default {
       },
       animation: {
         'fade-in': 'fadeIn 0.2s ease-out',
+        // The alerts bell: two jumps with a little swing, then it rests (yellow).
+        bell: 'bell 0.9s ease-in-out 2',
       },
       keyframes: {
+        bell: {
+          '0%, 100%': { transform: 'translateY(0) rotate(0)' },
+          '20%': { transform: 'translateY(-5px) rotate(-14deg)' },
+          '40%': { transform: 'translateY(0) rotate(10deg)' },
+          '60%': { transform: 'translateY(-3px) rotate(-6deg)' },
+          '80%': { transform: 'translateY(0) rotate(3deg)' },
+        },
         fadeIn: {
           '0%': { opacity: '0', transform: 'translateY(4px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' },

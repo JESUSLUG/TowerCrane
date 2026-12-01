@@ -18,6 +18,8 @@ import { atLeast } from '../lib/roles'
 import { apiError } from '../api/admin'
 import { projectAPI, type Project } from '../api/projects'
 import { RefreshButton } from '../components/RefreshButton'
+import { useTabParam } from '../hooks/useTabParam'
+import { toast } from '../lib/toast'
 
 interface Repository {
   id?: string
@@ -34,7 +36,6 @@ interface Repository {
   cloud_account_ids?: string[]
 }
 
-type RepoTab = 'available' | 'connected'
 
 export function RepositoriesPage() {
   const { token, user } = useAuth()
@@ -42,11 +43,11 @@ export function RepositoriesPage() {
   const [availableRepos, setAvailableRepos] = useState<Repository[]>([])
   const [connectedRepos, setConnectedRepos] = useState<Repository[]>([])
   const [loading, setLoading] = useState(false)
-  const [activeTab, setActiveTab] = useState<RepoTab>('connected')
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [connectingKey, setConnectingKey] = useState<string | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
+  const [activeTab, setActiveTab] = useTabParam(isAdmin ? (['connected', 'available'] as const) : (['connected'] as const), 'connected')
 
   useEffect(() => {
     projectAPI.list().then(setProjects).catch(() => undefined)
@@ -85,8 +86,7 @@ export function RepositoriesPage() {
       })
       setConnectedRepos(response.data.repositories || [])
     } catch (err) {
-      setError('Failed to fetch connected repositories')
-      console.error(err)
+      setError(apiError(err, 'Failed to fetch connected repositories'))
     } finally {
       setLoading(false)
     }
@@ -103,10 +103,10 @@ export function RepositoriesPage() {
           headers: { Authorization: `Bearer ${token}` },
         }
       )
-      fetchConnectedRepositories()
       setAvailableRepos((repos) => repos.filter((r) => r.full_name !== key))
+      toast.success(`${key} connected`, { action: { label: 'See connected', onClick: () => setActiveTab('connected') } })
     } catch (err) {
-      setError(apiError(err, 'Failed to connect repository'))
+      toast.error(apiError(err, `Failed to connect ${key}`))
     } finally {
       setConnectingKey(null)
     }

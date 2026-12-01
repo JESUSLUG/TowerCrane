@@ -11,6 +11,8 @@ import { MetaLine } from './ui/MetaLine'
 import { CodeBlock, PlanSummary } from './ui/CodeBlock'
 import { InstanceName } from './InstanceName'
 import { cn } from '../lib/utils'
+import { toast } from '../lib/toast'
+import { useConfirm } from './ui/ConfirmDialog'
 
 /**
  * Plans waiting for an approver's "yes". Confirming applies exactly the plan
@@ -21,28 +23,28 @@ export function AwaitingYesCard({
   canApply,
   isAdmin,
   onChanged,
-  onError,
 }: {
   plans: Operation[]
   canApply: boolean
   isAdmin: boolean
   onChanged: (created?: Operation) => void
-  onError: (msg: string | null) => void
 }) {
   const [busy, setBusy] = useState<string | null>(null)
   if (plans.length === 0) return null
 
   const act = async (op: Operation, kind: 'confirm' | 'discard') => {
     setBusy(op.id + kind)
-    onError(null)
     try {
-      if (kind === 'confirm') onChanged(await operationAPI.confirmPlan(op.id))
-      else {
+      if (kind === 'confirm') {
+        onChanged(await operationAPI.confirmPlan(op.id))
+        toast.success(<>Applying the plan of <InstanceName name={op.application} className="font-mono font-semibold" /></>)
+      } else {
         await operationAPI.discardPlan(op.id)
         onChanged()
+        toast.info(<>Plan of <InstanceName name={op.application} className="font-mono font-semibold" /> discarded</>)
       }
     } catch (err) {
-      onError(apiError(err, kind === 'confirm' ? 'Failed to confirm the plan' : 'Failed to discard the plan'))
+      toast.error(apiError(err, kind === 'confirm' ? 'Failed to confirm the plan' : 'Failed to discard the plan'))
     } finally {
       setBusy(null)
     }
@@ -117,7 +119,6 @@ export function RunOperationCard({
   canApply,
   isAdmin,
   onStarted,
-  onError,
   children,
 }: {
   repoId: string
@@ -126,7 +127,6 @@ export function RunOperationCard({
   canApply: boolean
   isAdmin: boolean
   onStarted: (op: Operation) => void
-  onError: (msg: string | null) => void
   /** Extra fields above the buttons (e.g. an Application selector). */
   children?: ReactNode
 }) {
@@ -134,14 +134,31 @@ export function RunOperationCard({
   const [emergency, setEmergency] = useState(false)
   const [emergencyConfirm, setEmergencyConfirm] = useState('')
   const emergencyReady = emergencyConfirm.trim() === appName
+  const confirm = useConfirm()
 
   const run = async (kind: OpKind) => {
     if (!appName) return
-    if (kind === 'destroy' && !emergency && !confirm(`Destroy every resource of ${appName}? This cannot be undone.`)) {
+    // Emergency mode already asked for the name in the form.
+    if (
+      kind === 'destroy' &&
+      !emergency &&
+      !(await confirm({
+        title: 'Destroy every resource?',
+        description: (
+          <>
+            TowerCrane will run <code className="font-mono">destroy</code> on{' '}
+            <InstanceName name={appName} className="font-mono font-semibold text-ink" />. Every resource it manages is deleted from the
+            cloud. This cannot be undone.
+          </>
+        ),
+        confirmLabel: 'Destroy',
+        tone: 'danger',
+        typeToConfirm: appName,
+      }))
+    ) {
       return
     }
     setExecuting(kind)
-    onError(null)
     try {
       const request = {
         repository_id: repoId,
@@ -151,9 +168,15 @@ export function RunOperationCard({
       }
       const execute = kind === 'plan' ? operationAPI.executePlan : kind === 'apply' ? operationAPI.executeApply : operationAPI.executeDestroy
       onStarted(await execute(request))
+      toast.success(
+        <>
+          {kind === 'plan' ? 'Plan' : kind === 'apply' ? 'Apply' : 'Destroy'} started for{' '}
+          <InstanceName name={appName} className="font-mono font-semibold" />
+        </>
+      )
       if (emergency) setEmergencyConfirm('')
     } catch (err) {
-      onError(apiError(err, `Failed to execute ${kind}`))
+      toast.error(apiError(err, `Failed to start the ${kind}`))
     } finally {
       setExecuting(null)
     }

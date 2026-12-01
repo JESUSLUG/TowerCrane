@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Copy, KeyRound, Mail, Plus, Shield, Trash2, Users } from 'lucide-react'
+import { Check, Copy, KeyRound, Mail, Plus, Shield, Trash2, Users } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { GithubIcon } from '../components/ui/GithubIcon'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
@@ -12,6 +12,9 @@ import { EmptyState } from '../components/ui/EmptyState'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Avatar } from '../components/ui/Avatar'
 import { Input, Select } from '../components/ui/Field'
+import { Dialog } from '../components/ui/Dialog'
+import { useConfirm } from '../components/ui/ConfirmDialog'
+import { toast } from '../lib/toast'
 import { useAuth } from '../hooks/useAuth'
 import { adminAPI, apiError, invitationAPI, type Invitation, type RoleMapping, type TeamUser } from '../api/admin'
 import { atLeast, roleDescriptions, roleLabels, type Role } from '../lib/roles'
@@ -42,6 +45,7 @@ export function TeamPage() {
   const [inviting, setInviting] = useState(false)
   const [inviteLink, setInviteLink] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const confirm = useConfirm()
 
   useEffect(() => {
     Promise.all([adminAPI.listUsers(), adminAPI.listRoleMappings(), invitationAPI.list()])
@@ -58,14 +62,31 @@ export function TeamPage() {
     return <Navigate to="/dashboard" replace />
   }
 
+  const displayName = (u: TeamUser) => u.name || u.github_login || u.email
+
   const changeRole = async (target: TeamUser, role: Role | '') => {
+    // Taking away your own admin role locks you out of this page.
+    if (
+      target.id === user?.id &&
+      target.role_sources.local === 'admin' &&
+      role !== 'admin' &&
+      !(await confirm({
+        title: 'Remove your own admin role?',
+        description:
+          'You may lose access to Team and Integrations right away, unless a GitHub team or the server config still makes you an admin.',
+        confirmLabel: 'Change my role',
+        tone: 'danger',
+      }))
+    ) {
+      return
+    }
     setSavingUser(target.id)
-    setError(null)
     try {
       const updated = await adminAPI.setUserRole(target.id, role)
       setUsers((list) => list.map((u) => (u.id === updated.id ? { ...u, ...updated } : u)))
+      toast.success(`${displayName(target)} is now ${roleLabels[updated.role]}`)
     } catch (err) {
-      setError(apiError(err, 'Failed to update the role'))
+      toast.error(apiError(err, 'Failed to update the role'))
     } finally {
       setSavingUser(null)
     }
@@ -74,7 +95,6 @@ export function TeamPage() {
   const addMapping = async (e: FormEvent) => {
     e.preventDefault()
     setSavingMapping(true)
-    setError(null)
     try {
       const m = await adminAPI.upsertRoleMapping(team, teamRole)
       setMappings((list) =>
@@ -83,8 +103,9 @@ export function TeamPage() {
         )
       )
       setTeam('')
+      toast.success(`@${m.github_org}/${m.team_slug} now grants ${roleLabels[m.role]}`)
     } catch (err) {
-      setError(apiError(err, 'Failed to save the team mapping'))
+      toast.error(apiError(err, 'Failed to save the team mapping'))
     } finally {
       setSavingMapping(false)
     }
@@ -93,7 +114,6 @@ export function TeamPage() {
   const invite = async (e: FormEvent) => {
     e.preventDefault()
     setInviting(true)
-    setError(null)
     setCopied(false)
     try {
       const res = await invitationAPI.create(inviteEmail, inviteRole)
@@ -101,19 +121,26 @@ export function TeamPage() {
       setInvitations((list) => [res.invitation, ...list])
       setInviteEmail('')
     } catch (err) {
-      setError(apiError(err, 'Failed to create the invitation'))
+      toast.error(apiError(err, 'Failed to create the invitation'))
     } finally {
       setInviting(false)
     }
   }
 
   const revoke = async (inv: Invitation) => {
-    setError(null)
+    const ok = await confirm({
+      title: 'Revoke this invitation?',
+      description: `The link sent to ${inv.email} stops working. You can invite them again later.`,
+      confirmLabel: 'Revoke',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await invitationAPI.revoke(inv.id)
       setInvitations((list) => list.filter((x) => x.id !== inv.id))
+      toast.success(`Invitation for ${inv.email} revoked`)
     } catch (err) {
-      setError(apiError(err, 'Failed to revoke the invitation'))
+      toast.error(apiError(err, 'Failed to revoke the invitation'))
     }
   }
 
@@ -124,18 +151,26 @@ export function TeamPage() {
       setCopied(true)
     } catch {
       setCopied(false)
+      toast.error("Couldn't copy: select the link and copy it by hand")
     }
   }
 
   const pendingInvitations = invitations.filter((i) => !i.accepted_at && new Date(i.expires_at).getTime() > Date.now())
 
   const removeMapping = async (m: RoleMapping) => {
-    setError(null)
+    const ok = await confirm({
+      title: `Remove @${m.github_org}/${m.team_slug}?`,
+      description: `Its members stop getting the ${roleLabels[m.role]} role from this team right away.`,
+      confirmLabel: 'Remove mapping',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await adminAPI.deleteRoleMapping(m.id)
       setMappings((list) => list.filter((x) => x.id !== m.id))
+      toast.success(`Mapping @${m.github_org}/${m.team_slug} removed`)
     } catch (err) {
-      setError(apiError(err, 'Failed to delete the team mapping'))
+      toast.error(apiError(err, 'Failed to delete the team mapping'))
     }
   }
 
@@ -153,6 +188,26 @@ export function TeamPage() {
       />
 
       {error && <Alert className="mb-6">{error}</Alert>}
+
+      <Dialog
+        open={inviteLink !== null}
+        onClose={() => setInviteLink(null)}
+        size="sm"
+        title="Invitation created"
+        description="Send this link to the invitee. It is shown only once, works a single time and expires in 7 days."
+        footer={
+          <Button variant="primary" onClick={() => setInviteLink(null)}>
+            Done
+          </Button>
+        }
+      >
+        <div className="flex items-center gap-2">
+          <Input readOnly mono value={inviteLink ?? ''} onFocus={(e) => e.currentTarget.select()} aria-label="Invitation link" className="flex-1" />
+          <Button variant={copied ? 'secondary' : 'primary'} onClick={copyLink} data-autofocus>
+            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />} {copied ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+      </Dialog>
 
       <div className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-3">
         {roles.map((r) => (
@@ -220,7 +275,7 @@ export function TeamPage() {
                       </td>
                       <td className="px-6 py-3">
                         <Select
-                          aria-label={`TowerCrane role of ${u.name || u.github_login || u.email}`}
+                          aria-label={`TowerCrane role of ${displayName(u)}`}
                           className="w-36"
                           value={u.role_sources.local}
                           disabled={savingUser === u.id}
@@ -265,19 +320,6 @@ export function TeamPage() {
                 </Button>
               </form>
 
-              {inviteLink && (
-                <Alert tone="success">
-                  <p className="mb-2">Send this link to the invitee. It is shown only once.</p>
-                  <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 truncate rounded-md bg-surface px-2 py-1.5 font-mono text-xs text-ink">
-                      {inviteLink}
-                    </code>
-                    <Button size="sm" variant="secondary" onClick={copyLink}>
-                      <Copy className="h-4 w-4" /> {copied ? 'Copied' : 'Copy'}
-                    </Button>
-                  </div>
-                </Alert>
-              )}
 
               {pendingInvitations.length > 0 && (
                 <ul className="divide-y divide-line rounded-lg border border-line">

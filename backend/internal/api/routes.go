@@ -39,6 +39,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	snapshots.onNew = projectSync.Sync
 	repoHandler.onConnected = projectSync.Connected
 	projectHandler := NewProjectHandler(projectStore, repoStore, integrationStore)
+	overrideHandler := NewOverrideHandler(repoStore, userStore, integrationStore, projectStore, snapshots, gh)
 	webhookHandler := NewWebhookHandler(repoStore, userStore, integrationStore, operationHandler, rollouts, prChecker, gh, snapshots, projectStore)
 
 	// Polling makes webhooks optional; with both, webhooks react instantly
@@ -106,6 +107,9 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 			admin.POST("/projects", projectHandler.Create)
 			admin.PUT("/projects/:project_id", projectHandler.Update)
 			admin.DELETE("/projects/:project_id", projectHandler.Delete)
+			// Emergency: a Group runs with another cloud account than its manifest names.
+			admin.PUT("/projects/:project_id/groups/:group/cloud-account", overrideHandler.Set)
+			admin.DELETE("/projects/:project_id/groups/:group/cloud-account", overrideHandler.Clear)
 			member.GET("/repositories/:repo_id/jobs", jobRunner.List)
 			approver.POST("/repositories/:repo_id/jobs/:job/run", jobRunner.RunNow)
 			admin.GET("/repositories/available", repoHandler.ListAvailableRepositories)

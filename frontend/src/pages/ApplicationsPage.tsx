@@ -1,12 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Boxes, Layers, Link2, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { Card, CardBody } from '../components/ui/Card'
 import { Button, ButtonLink } from '../components/ui/Button'
 import { ProjectSettings } from '../components/ProjectSettings'
-import { ProjectNotices } from '../components/ProjectNotices'
-import { projectAPI, type Project } from '../api/projects'
+import { ProjectAlerts } from '../components/ProjectAlerts'
 import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
@@ -16,9 +15,9 @@ import { StatusBadge } from '../components/ui/StatusBadge'
 import { ApplicationMeta } from '../components/ApplicationMeta'
 import { RefreshButton } from '../components/RefreshButton'
 import { timeAgo } from '../lib/utils'
-import { ProtectionStatus } from '../components/ProtectionStatus'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
+import { useProject } from '../hooks/useProject'
 import { RolloutPanel } from '../components/RolloutPanel'
 import type { MapApplication } from '../api/resourceMap'
 import { GroupCard } from '../components/GroupCloud'
@@ -32,14 +31,15 @@ export function ApplicationsPage() {
   const { repo_id = '' } = useParams<{ repo_id: string }>()
   const { user } = useAuth()
   const isAdmin = atLeast(user?.role, 'admin')
-  const [project, setProject] = useState<Project | null>(null)
+  // Cached: the name, Settings and alerts show at once; refreshed in the background.
+  const { project, setProject, reload: reloadProject } = useProject(repo_id)
   const [settings, setSettings] = useState(false)
-  const { map, error, refreshing, loading, reload: load } = useResourceMap(repo_id)
-
-  useEffect(() => {
-    projectAPI.get(repo_id).then(setProject).catch(() => undefined)
-  }, [repo_id])
-
+  const { map, error, refreshing, loading, reload: reloadMap } = useResourceMap(repo_id)
+  // A new commit can change project.yaml (requested cloud accounts, code repositories).
+  const load = () => {
+    reloadMap()
+    reloadProject()
+  }
 
   const apps = map?.applications ?? []
   const groups = map?.groups ?? []
@@ -94,11 +94,18 @@ export function ApplicationsPage() {
         }
         actions={
           <>
+            <ProjectAlerts
+              repoId={repo_id}
+              project={project}
+              map={map}
+              isAdmin={isAdmin}
+              onMapChange={reloadMap}
+            />
             <ButtonLink to={`/projects/${repo_id}/operations`}>
               <Settings2 className="h-4 w-4" /> Operations
             </ButtonLink>
             {isAdmin && project && (
-              <Button variant={settings ? 'secondary' : 'ghost'} onClick={() => setSettings(!settings)}>
+              <Button variant="ghost" onClick={() => setSettings(true)}>
                 <SlidersHorizontal className="h-4 w-4" /> Settings
               </Button>
             )}
@@ -107,9 +114,12 @@ export function ApplicationsPage() {
         }
       />
 
-      {settings && project && (
+      {project && (
         <ProjectSettings
+          open={settings}
           project={project}
+          map={map}
+          onMapChange={reloadMap}
           onSaved={(p) => {
             setProject(p)
             setSettings(false)
@@ -118,19 +128,7 @@ export function ApplicationsPage() {
           onClose={() => setSettings(false)}
         />
       )}
-      {project && <ProjectNotices project={project} isAdmin={isAdmin} onChange={setProject} />}
       {error && <Alert className="mb-6">{error}</Alert>}
-      <ProtectionStatus repoId={repo_id} />
-      {(map?.manifest_warnings?.length ?? 0) > 0 && (
-        <Alert tone="info" className="mb-6">
-          {map!.manifest_warnings!.join(' · ')}
-        </Alert>
-      )}
-      {(map?.manifest_errors?.length ?? 0) > 0 && (
-        <Alert tone="attention" className="mb-6">
-          Invalid manifests were ignored: {map!.manifest_errors!.join(' · ')}
-        </Alert>
-      )}
 
       {/* With groups, each group's page holds its rollout; here only the ungrouped one. */}
       <RolloutPanel repoId={repo_id} isAdmin={isAdmin} ungroupedOnly={groups.length > 0} />

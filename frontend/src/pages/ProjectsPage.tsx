@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { Cloud, FolderGit2, GitBranch, Plus, Settings2 } from 'lucide-react'
 import { Layout } from '../components/Layout'
-import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
+import { Card, CardBody } from '../components/ui/Card'
+import { Dialog } from '../components/ui/Dialog'
+import { toast } from '../lib/toast'
 import { Button } from '../components/ui/Button'
 import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
@@ -13,6 +15,7 @@ import { Field, Input, Select } from '../components/ui/Field'
 import { ChipPicker } from '../components/ChipPicker'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { projectAPI, type Project, type ProjectRepository } from '../api/projects'
+import { useProjects } from '../hooks/useProject'
 import { apiError, integrationAPI, type CloudAccount } from '../api/admin'
 import { useAuth } from '../hooks/useAuth'
 import { atLeast } from '../lib/roles'
@@ -36,17 +39,12 @@ export function ProjectsPage() {
   const { user } = useAuth()
   const isAdmin = atLeast(user?.role, 'admin')
   const navigate = useNavigate()
-  const [projects, setProjects] = useState<Project[] | null>(null)
+  const { projects, error } = useProjects()
   const [repos, setRepos] = useState<ProjectRepository[]>([])
   const [accounts, setAccounts] = useState<CloudAccount[]>([])
-  const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
   useEffect(() => {
-    projectAPI
-      .list()
-      .then(setProjects)
-      .catch((err) => setError(apiError(err, 'Failed to load projects')))
     listConnectedRepositories().then(setRepos).catch(() => undefined)
     integrationAPI.cloudAccounts().then(setAccounts).catch(() => undefined)
   }, [])
@@ -60,13 +58,13 @@ export function ProjectsPage() {
         description={
           <>
             A repository with a <code className="font-mono">kind: Project</code> manifest (e.g. <code className="font-mono">project.yaml</code>)
-            becomes a project as soon as it's connected: it names the code repositories and requests cloud accounts, which an admin
-            authorizes once.
+            becomes a project as soon as it's connected: it names the code repositories and the cloud accounts it uses, which must exist in
+            TowerCrane.
           </>
         }
         actions={
           isAdmin && (
-            <Button variant="ghost" onClick={() => setCreating(!creating)} title="For a repository without a Project manifest">
+            <Button variant="ghost" onClick={() => setCreating(true)} title="For a repository without a Project manifest">
               <Plus className="h-4 w-4" /> Create by hand
             </Button>
           )
@@ -74,13 +72,17 @@ export function ProjectsPage() {
       />
       {error && <Alert className="mb-6">{error}</Alert>}
 
-      {creating && isAdmin && (
-        <NewProjectForm
+      {isAdmin && (
+        <NewProjectDialog
+          open={creating}
           repos={repos}
           accounts={accounts}
           takenConfigIds={(projects ?? []).map((p) => p.id)}
           onCancel={() => setCreating(false)}
-          onCreated={(p) => navigate(`/projects/${p.id}`)}
+          onCreated={(p) => {
+            toast.success(`Project ${p.name} created`)
+            navigate(`/projects/${p.id}`)
+          }}
         />
       )}
 
@@ -142,22 +144,23 @@ export function ProjectsPage() {
 
 /** What a project still needs from an admin, or null. */
 function needsAttention(p: Project, accounts: CloudAccount[]): string | null {
-  const pending = p.requested_cloud_accounts.filter((name) => {
-    const a = accounts.find((x) => x.name === name)
-    return !a || !p.cloud_account_ids.includes(a.id)
-  })
-  if (pending.length > 0) return `${pending.length} cloud account(s) to authorize`
+  // Declared accounts are usable once merged; they only need to exist in TowerCrane.
+  // (No accounts loaded: this user can't read them, so don't guess.)
+  const missing = accounts.length === 0 ? [] : p.requested_cloud_accounts.filter((name) => !accounts.some((x) => x.name === name))
+  if (missing.length > 0) return `${missing.length} cloud account(s) missing in TowerCrane`
   if (p.missing_sources.length > 0) return `${p.missing_sources.length} repository(ies) to connect`
   return null
 }
 
-function NewProjectForm({
+function NewProjectDialog({
+  open,
   repos,
   accounts,
   takenConfigIds,
   onCancel,
   onCreated,
 }: {
+  open: boolean
   repos: ProjectRepository[]
   accounts: CloudAccount[]
   takenConfigIds: string[]
@@ -173,7 +176,19 @@ function NewProjectForm({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const submit = async () => {
+  // A fresh form each time it opens.
+  useEffect(() => {
+    if (!open) return
+    setName('')
+    setConfigId('')
+    setSources([])
+    setCloud([])
+    setManifestsDir('.towercrane')
+    setError(null)
+  }, [open])
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
     setSaving(true)
     setError(null)
     try {
@@ -194,21 +209,32 @@ function NewProjectForm({
   }
 
   return (
-    <Card className="mb-6" highlight="primary">
-      <CardHeader>
-        <CardTitle
-          title="New project"
-          description="Pick the repository with the manifests, the repositories with the code they run, and the cloud accounts they may use."
-        />
-      </CardHeader>
-      <CardBody className="space-y-5">
-        {error && <Alert>{error}</Alert>}
+    <Dialog
+      open={open}
+      onClose={onCancel}
+      dismissable={!saving}
+      size="lg"
+      title="New project"
+      description="Pick the repository with the manifests, the repositories with the code they run, and the cloud accounts they may use."
+      footer={
+        <>
+          <Button variant="secondary" onClick={onCancel} disabled={saving}>
+            Cancel
+          </Button>
+          <Button type="submit" form="new-project-form" variant="primary" loading={saving} disabled={!configId}>
+            Create project
+          </Button>
+        </>
+      }
+    >
+      <form id="new-project-form" onSubmit={submit} className="space-y-5">
+        {error && <Alert onDismiss={() => setError(null)}>{error}</Alert>}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <Field label="Name" hint="Defaults to the configuration repository's name">
-            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="platform" />
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="platform" data-autofocus />
           </Field>
           <Field label="Configuration repository" hint="Holds the manifests: groups, Applications, Jobs">
-            <Select value={configId} onChange={(e) => setConfigId(e.target.value)}>
+            <Select value={configId} onChange={(e) => setConfigId(e.target.value)} required>
               <option value="">Choose a connected repository</option>
               {free.map((r) => (
                 <option key={r.id} value={r.id}>
@@ -246,15 +272,7 @@ function NewProjectForm({
             empty="Add cloud accounts in Integrations"
           />
         </div>
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={submit} loading={saving} disabled={!configId}>
-            Create project
-          </Button>
-        </div>
-      </CardBody>
-    </Card>
+      </form>
+    </Dialog>
   )
 }

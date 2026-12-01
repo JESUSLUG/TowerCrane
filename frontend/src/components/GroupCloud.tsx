@@ -6,10 +6,12 @@ import { Card, CardBody } from './ui/Card'
 import { MetaLine } from './ui/MetaLine'
 import { StatusBadge, StatusDot } from './ui/StatusBadge'
 
-/** Whether a repository can use the cloud account a manifest names. */
+/** Whether the project can use the cloud account a manifest names. */
 export const cloudAccountStatus: Record<CloudAccountStatus, StatusInfo> = {
-  attached: { state: 'ok', label: 'Attached' },
-  not_attached: { state: 'attention', label: 'Not attached to this repository' },
+  attached: { state: 'ok', label: 'Usable' },
+  override: { state: 'error', label: 'Emergency override' },
+  not_requested: { state: 'attention', label: 'Not in project.yaml' },
+  not_authorized: { state: 'attention', label: 'Not a project account' },
   unknown: { state: 'error', label: 'Unknown cloud account' },
 }
 
@@ -27,7 +29,8 @@ export function GroupCloudLine({ group }: { group: MapGroup }) {
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Cloud className="h-4 w-4 text-muted" aria-hidden="true" />
         <span className="text-muted">Cloud provider</span>
-        <span className="font-mono font-semibold text-ink">{group.cloud_account}</span>
+        <span className="font-mono font-semibold text-ink">{group.override?.cloud_account ?? group.cloud_account}</span>
+        {group.override && <span className="font-mono text-xs text-muted line-through">{group.cloud_account}</span>}
         {group.cloud_account_status !== 'attached' && <StatusBadge {...cloudAccountStatus[group.cloud_account_status]} />}
       </div>
       {accountDetails(group)}

@@ -9,7 +9,7 @@ export const inputClass = cn(
 )
 
 /** A label wrapping its control, with an optional hint underneath. */
-export function Field({ label, hint, children, className }: { label: string; hint?: ReactNode; children: ReactNode; className?: string }) {
+export function Field({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <label className={cn('block', className)}>
       <span className="mb-1.5 block text-sm font-medium text-ink">{label}</span>

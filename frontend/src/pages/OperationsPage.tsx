@@ -110,7 +110,6 @@ export function OperationsPage() {
           if (created) addOperation(created);
           loadOperations();
         }}
-        onError={setError}
       />
 
       <RunOperationCard
@@ -119,7 +118,6 @@ export function OperationsPage() {
         canApply={canApply}
         isAdmin={isAdmin}
         onStarted={addOperation}
-        onError={setError}
       >
         <Field
           label="Application"

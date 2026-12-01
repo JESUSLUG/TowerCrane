@@ -318,7 +318,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 	operation.Environment = path.Base(operation.WorkingDir)
 	oh.operationStore.SetLocation(operation.ID, operation.WorkingDir, operation.Environment)
 
-	env, err := oh.tofuEnv(repo, dec.App)
+	env, err := oh.tofuEnv(repo, dec.App, live)
 	if err != nil {
 		oh.fail(operation, "", err.Error())
 		return
@@ -509,14 +509,14 @@ func (oh *OperationHandler) runConfirmedApply(apply, plan *db.Operation, repo *m
 		}
 	}()
 	oh.operationStore.Start(apply.ID)
-	oh.liveLogFor(apply)
+	applyLog := oh.liveLogFor(apply)
 	ws, err := oh.openWorkspace(apply, repo, apply.Application)
 	if err != nil {
 		oh.fail(apply, "", err.Error())
 		return
 	}
 	defer ws.Close()
-	env, err := oh.tofuEnv(repo, ws.App)
+	env, err := oh.tofuEnv(repo, ws.App, applyLog)
 	if err != nil {
 		oh.fail(apply, "", err.Error())
 		return
@@ -600,48 +600,27 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	oh.complete(apply, "success", result.Output, "")
 }
 
-// cloudAccountFor resolves the cloud account an instance runs with. An admin
-// must have authorized it for the project (a manifest can't send code to an
-// account nobody gave it); a project defined by a Project manifest must also
-// request it there (spec.cloudAccounts). An instance that names no account
-// uses the project's only authorized account, if it has exactly one.
-func (oh *OperationHandler) cloudAccountFor(repo *models.Repository, app *manifest.Application) (*db.CloudAccount, error) {
-	authorized, err := oh.integrations.RepositoryCloudAccounts(repo.ID)
+// cloudAccountFor resolves the cloud account an instance runs with (see
+// cloudaccess.go): its Group's or spec.destination.cloudAccount, an admin's
+// emergency override, or the project's only usable account when it names
+// none. The override, if any, is returned so the operation's log shows it.
+func (oh *OperationHandler) cloudAccountFor(repo *models.Repository, app *manifest.Application) (*db.CloudAccount, *db.CloudAccountOverride, error) {
+	ca, err := newCloudAccess(repo, oh.integrations, oh.projects)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the project's cloud accounts: %w", err)
-	}
-	if app.CloudAccount == "" {
-		if len(authorized) == 1 {
-			return authorized[0], nil
-		}
-		return nil, nil // no cloud credentials (e.g. modules without providers)
+		return nil, nil, err
 	}
 	where := "spec.destination.cloudAccount"
 	if app.Group != "" {
 		where = fmt.Sprintf("Group %q in %s", app.Group, app.GroupFile)
 	}
-	if oh.projects != nil {
-		if p, err := oh.projects.Get(repo.ID); err == nil && p.ManifestFile != "" {
-			requested := false
-			for _, name := range p.RequestedCloudAccounts {
-				requested = requested || name == app.CloudAccount
-			}
-			if !requested {
-				return nil, fmt.Errorf("cloud account %q (%s) is not requested by the project: add it to spec.cloudAccounts in %s",
-					app.CloudAccount, where, p.ManifestFile)
-			}
-		}
+	st := ca.resolve(app.Group, app.CloudAccount, where)
+	switch {
+	case st.Account != nil:
+		return st.Account, st.Override, nil
+	case st.Problem != "":
+		return nil, nil, errors.New(st.Problem)
 	}
-	for _, a := range authorized {
-		if a.Name == app.CloudAccount {
-			return a, nil
-		}
-	}
-	if _, err := oh.integrations.GetCloudAccountByName(app.CloudAccount); err != nil {
-		return nil, fmt.Errorf("cloud account %q (%s) not found in TowerCrane", app.CloudAccount, where)
-	}
-	return nil, fmt.Errorf("cloud account %q (%s) is not authorized for this project yet: an admin can authorize it on the project's page",
-		app.CloudAccount, where)
+	return ca.fallback(), nil, nil // nil: no cloud credentials (e.g. modules without providers)
 }
 
 // planFilePath is where an operation's saved plan lives: outside the
@@ -725,12 +704,15 @@ func (oh *OperationHandler) prepareWorkspace(operation *db.Operation, repo *mode
 // the manifest's spec.variables as TF_VAR_<name>. TowerCrane never stores
 // application secrets: code that needs one reads it from the cloud (e.g.
 // AWS Secrets Manager).
-func (oh *OperationHandler) tofuEnv(repo *models.Repository, app *manifest.Application) ([]string, error) {
+func (oh *OperationHandler) tofuEnv(repo *models.Repository, app *manifest.Application, live *liveLog) ([]string, error) {
 	env := cloud.BaseEnv()
 
-	acct, err := oh.cloudAccountFor(repo, app)
+	acct, override, err := oh.cloudAccountFor(repo, app)
 	if err != nil {
 		return nil, err
+	}
+	if override != nil && live != nil {
+		live.WriteLine(overrideNote(override))
 	}
 	// Facts code can use, e.g. Terragrunt keying its state by group:
 	// get_env("TOWERCRANE_GROUP", "default").

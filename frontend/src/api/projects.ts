@@ -70,4 +70,30 @@ export const projectAPI = {
   async remove(id: string): Promise<void> {
     await axios.delete(`${API_URL}/projects/${id}`, { headers: authHeaders() })
   },
+  /** Emergency (admins): run a Group with another cloud account than its manifest names. */
+  async overrideGroupAccount(id: string, group: string, cloudAccountId: string, reason: string): Promise<CloudAccountOverride> {
+    const res = await axios.put(
+      `${API_URL}/projects/${id}/groups/${encodeURIComponent(group)}/cloud-account`,
+      { cloud_account_id: cloudAccountId, reason },
+      { headers: authHeaders() }
+    )
+    return res.data
+  },
+  /** Back to the account the Group's manifest names. */
+  async clearGroupAccountOverride(id: string, group: string): Promise<void> {
+    await axios.delete(`${API_URL}/projects/${id}/groups/${encodeURIComponent(group)}/cloud-account`, { headers: authHeaders() })
+  },
+}
+
+/** An admin's emergency change of a Group's cloud account. */
+export interface CloudAccountOverride {
+  group: string
+  cloud_account_id: string
+  /** The account used instead. */
+  cloud_account: string
+  /** What the Group's manifest named when the override was made (and still names). */
+  declared_account: string
+  reason: string
+  created_by: string
+  created_at: string
 }

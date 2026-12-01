@@ -124,26 +124,14 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 	// when the Application shows it.
 	layout := h.projects.Layout(repo.ID)
 	loaded := manifest.LoadIn(files, layout)
-	// Cloud accounts attached to the repository, by name.
-	attached := map[string]*db.CloudAccount{}
-	if accts, err := h.integrations.RepositoryCloudAccounts(repo.ID); err == nil {
-		for _, a := range accts {
-			attached[a.Name] = a
-		}
+	// Which cloud account each Group / Application may use (cloudaccess.go).
+	access, err := newCloudAccess(repo, h.integrations, h.projects)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
-	// accountStatus: "attached", "not_attached" (exists in TowerCrane but
-	// this repository can't use it), "unknown" or "" (none named).
-	accountStatus := func(name string) string {
-		switch {
-		case name == "":
-			return ""
-		case attached[name] != nil:
-			return "attached"
-		}
-		if _, err := h.integrations.GetCloudAccountByName(name); err == nil {
-			return "not_attached"
-		}
-		return "unknown"
+	accountStatus := func(group, name string) string {
+		return access.resolve(group, name, "").Status
 	}
 
 	type application struct {
@@ -214,7 +202,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 			Name: app.Metadata.Name, Path: app.Spec.Source.Path, File: app.File, Apply: app.ApplyMode(),
 			App: app.App, Group: app.Group, Promotion: nonNilList(app.Promotion),
 			Lifecycle:    app.Spec.Lifecycle,
-			CloudAccount: app.CloudAccount, CloudAccountStatus: accountStatus(app.CloudAccount),
+			CloudAccount: app.CloudAccount, CloudAccountStatus: accountStatus(app.Group, app.CloudAccount),
 			EditAll:    app.Spec.EditScope.All,
 			Status:     statusForOperation(op),
 			DependsOn:  nonNilList(app.Spec.SyncPolicy.DependsOn),
@@ -281,6 +269,8 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		CloudAccount       string            `json:"cloud_account"`
 		CloudAccountStatus string            `json:"cloud_account_status"`
 		Account            *groupAccount     `json:"account,omitempty"`
+		// Override: an admin's emergency change of the account (Account is then that one).
+		Override *db.CloudAccountOverride `json:"override,omitempty"`
 		Instances          []string          `json:"instances"`
 		Labels             map[string]string `json:"labels,omitempty"`
 		Manifest           string            `json:"manifest"`
@@ -290,10 +280,11 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		out := group{
 			Name: g.Metadata.Name, File: g.File, Description: g.Spec.Description,
 			After: nonNilList(g.Spec.After), CloudAccount: g.Spec.CloudAccount,
-			CloudAccountStatus: accountStatus(g.Spec.CloudAccount),
-			Instances:          []string{}, Labels: g.Spec.Labels, Manifest: files[g.File],
+			Instances: []string{}, Labels: g.Spec.Labels, Manifest: files[g.File],
 		}
-		if a := attached[g.Spec.CloudAccount]; a != nil {
+		st := access.resolve(g.Metadata.Name, g.Spec.CloudAccount, "")
+		out.CloudAccountStatus, out.Override = st.Status, st.Override
+		if a := st.Account; a != nil {
 			out.Account = &groupAccount{
 				Name: a.Name, Provider: a.Provider, Region: a.Region, AWSAccountID: a.AWSAccountID,
 				EndpointURL: a.EndpointURL, Verified: a.VerifiedAt != nil && a.VerifyError == "",

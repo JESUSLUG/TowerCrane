@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { Button } from './ui/Button'
 import { apiError, repoAPI } from '../api/admin'
-import { cn } from '../lib/utils'
+import { toast } from '../lib/toast'
 
 interface RefreshButtonProps {
   repoId: string
@@ -13,57 +13,31 @@ interface RefreshButtonProps {
 
 /**
  * "Refresh": asks TowerCrane to check GitHub right now instead
- * of waiting for the next poll. When already up to date it offers to plan
- * the current commit again ("hard refresh").
+ * of waiting for the next poll. When already up to date the toast offers to
+ * plan the current commit again ("hard refresh").
  */
 export function RefreshButton({ repoId, onProcessing, size = 'md' }: RefreshButtonProps) {
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
-  const [upToDate, setUpToDate] = useState(false)
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    if (!message) return
-    const t = setTimeout(() => setMessage(null), 8000)
-    return () => clearTimeout(t)
-  }, [message])
 
   const run = async (force: boolean) => {
     setBusy(true)
-    setFailed(false)
     try {
       const res = await repoAPI.refresh(repoId, force)
-      setMessage(`${res.message} (${res.commit_sha.slice(0, 7)})`)
-      setUpToDate(!res.processing)
+      const text = `${res.message} (${res.commit_sha.slice(0, 7)})`
+      if (res.processing) toast.success(text)
+      else toast.info(text, { action: { label: 'Plan again', onClick: () => run(true) } })
       onProcessing?.()
     } catch (err) {
-      setFailed(true)
-      setUpToDate(false)
-      setMessage(apiError(err, 'Refresh failed'))
+      toast.error(apiError(err, 'Refresh failed'))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button variant="secondary" size={size} onClick={() => run(false)} loading={busy} title="Check GitHub for new commits now">
-        {!busy && <RefreshCw className="h-4 w-4" />}
-        Refresh
-      </Button>
-      {message && (
-        <span role="status" className={cn('text-xs', failed ? 'text-danger' : 'text-muted')}>
-          {message}
-          {upToDate && !busy && (
-            <>
-              {' · '}
-              <button type="button" onClick={() => run(true)} className="font-semibold text-primary hover:text-primary-hover">
-                Plan again
-              </button>
-            </>
-          )}
-        </span>
-      )}
-    </div>
+    <Button variant="secondary" size={size} onClick={() => run(false)} loading={busy} title="Check GitHub for new commits now">
+      {!busy && <RefreshCw className="h-4 w-4" />}
+      Refresh
+    </Button>
   )
 }

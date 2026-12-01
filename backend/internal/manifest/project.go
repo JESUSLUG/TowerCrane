@@ -21,7 +21,7 @@ import (
 //	  sources:                     # repositories with the code (owner/name)
 //	    - acme/infra
 //	    - acme/apps
-//	  cloudAccounts: [aws-prod]    # requested; an admin authorizes each one
+//	  cloudAccounts: [aws-prod]    # usable once merged (they must exist in TowerCrane)
 //
 // Where the file lives is the project's manifests folder: project.yaml at
 // the root means the whole repository is configuration; in .towercrane/ it
@@ -41,9 +41,10 @@ type ProjectSpec struct {
 	// Sources are the repositories (owner/name) Applications may take code
 	// from with spec.source.repo, besides this one.
 	Sources []string `yaml:"sources" json:"sources,omitempty"`
-	// CloudAccounts are the cloud accounts the project asks for. Using one
-	// also needs an admin's authorization in TowerCrane: credentials are
-	// never granted by a manifest alone.
+	// CloudAccounts are the cloud accounts the project uses, by name. They
+	// are usable once merged (GitOps) and must exist in TowerCrane, which
+	// holds the credentials. Any other account is only reachable through an
+	// admin's emergency override.
 	CloudAccounts []string `yaml:"cloudAccounts" json:"cloudAccounts,omitempty"`
 }
 
