@@ -156,7 +156,7 @@ spec:
   sources:                          # code repositories (owner/name)
     - acme/infra
     - acme/apps
-  cloudAccounts: [aws-prod]         # requested; an admin authorizes each one
+  cloudAccounts: [aws-prod]         # usable once merged (must exist in TowerCrane)
 ```
 
 - **Connecting** a repository with a Project manifest creates the project; every new commit of it
@@ -165,10 +165,10 @@ spec:
 - **The manifests folder is where the file lives**: `project.yaml` at the root means the whole
   repository is configuration; `.towercrane/project.yaml` means `.towercrane/`. A repository has at most
   one Project manifest, at its root, in `.towercrane/` or in any non-hidden folder.
-- **Cloud accounts are requested, never granted, by the manifest.** Credentials are TowerCrane's own
-  secrets: an admin authorizes each requested account once on the project's page ("Authorize"). An
-  Application can only use an account that is both requested and authorized; otherwise it fails with
-  which of the two is missing.
+- **Cloud accounts are declared by the manifest and usable once merged.** Credentials are TowerCrane's
+  own secrets, so each declared account must exist in TowerCrane (Integrations); the manifest only names
+  it. An Application can only use an account the project declares; anything else fails before running,
+  unless an admin switches its group to another account as an emergency (see below).
 - **Code repositories must be connected.** The project page lists the ones the manifest names that
   aren't, and they are picked up as soon as they are connected.
 - Repositories without a Project manifest (like single-repository examples) can still be made a project
@@ -231,7 +231,7 @@ kind: Group
 metadata:
   name: prod
 spec:
-  cloudAccount: aws-prod            # requested by the project and authorized by an admin
+  cloudAccount: aws-prod            # declared in project.yaml (spec.cloudAccounts)
   after: [sandbox]                  # promotion: prod starts once sandbox applied cleanly
   description: Production
 ```
@@ -253,12 +253,25 @@ This works for both layouts:
   the cloud account (and the state) changes.
 - **One directory per environment**: `sandbox/vpc`, `prod/vpc`..., each Application in its own group.
 
-**Cloud accounts per project.** A project asks for cloud accounts in its `project.yaml`
-(`spec.cloudAccounts`) and an admin authorizes each one on the project's page (for a project created by
-hand, in its Settings). Manifests name them exactly; an instance whose account isn't requested or isn't
-authorized fails before running anything, so a project can't send its code to an account it wasn't
-given. An Application without groups and without `destination.cloudAccount` uses the project's
-account if exactly one is authorized.
+**Cloud accounts per project (GitOps).** A project declares the cloud accounts it uses in its
+`project.yaml` (`spec.cloudAccounts`), as many as it needs. They are usable as soon as they are merged:
+nobody approves them in TowerCrane. The only requirement is that each one exists in TowerCrane
+(Integrations), because that is where the credentials live; manifests never carry them. Who may change
+`project.yaml` is decided in GitHub (branch protection, `CODEOWNERS`); the project's alerts warn when
+that isn't in place, but never block.
+
+Groups and Applications name accounts exactly. An instance whose account isn't declared in
+`spec.cloudAccounts`, or doesn't exist in TowerCrane, fails before running anything. An Application
+without groups and without `destination.cloudAccount` uses the project's account if it declares exactly
+one. A project created by hand has no `project.yaml`: its accounts are the ones an admin picks in its
+Settings.
+
+**Emergency account switch.** Running a group with an account its manifest doesn't name is always an
+emergency. An admin does it from the group's page (or the project's Settings → Groups): they pick any
+account that exists in TowerCrane, write why, and type the group's name to confirm. It is recorded with
+who, when and why, shown in the project's alerts (the bell) and at the top of every operation log that
+uses it (`⚠ EMERGENCY cloud account override ...`). It ends when an admin goes back, or by itself as
+soon as the group's manifest names a different account: the manifest is the truth again.
 
 **State per group.** When it runs an instance, TowerCrane sets `TOWERCRANE_GROUP`,
 `TOWERCRANE_APPLICATION`, `TOWERCRANE_INSTANCE` and `TOWERCRANE_CLOUD_ACCOUNT`. Shared code applied in
@@ -378,7 +391,7 @@ runs with the Application's cloud account credentials and never inherits the ser
 |---|---|
 | member | View everything, run plans |
 | approver | Member + confirm plans (the "yes"), Run now / Destroy now on Jobs |
-| admin | Approver + connect repositories, authorize cloud accounts for projects, destroy, emergency mode, manage users and integrations |
+| admin | Approver + connect repositories, manage cloud accounts, destroy, emergency mode and emergency account switch, manage users and integrations |
 
 A user's effective role is the **highest** of:
 

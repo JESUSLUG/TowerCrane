@@ -10,16 +10,17 @@ import {
   FileWarning,
   GitBranch,
   Info,
+  Layers,
   ShieldAlert,
+  Siren,
   ShieldCheck,
   XCircle,
 } from 'lucide-react'
 import { protectionAPI, type ProtectionReport } from '../api/protection'
-import { projectAPI, type Project } from '../api/projects'
-import { apiError, integrationAPI, type CloudAccount } from '../api/admin'
+import type { Project } from '../api/projects'
+import { integrationAPI, type CloudAccount } from '../api/admin'
 import type { ResourceMap } from '../api/resourceMap'
-import { Button } from './ui/Button'
-import { toast } from '../lib/toast'
+import { GroupAccountActions } from './GroupAccountOverride'
 import { cn } from '../lib/utils'
 
 type Level = 'attention' | 'info'
@@ -37,7 +38,8 @@ interface AlertItem {
 
 /**
  * The project's alerts behind a bell: GitHub protection of the manifests,
- * cloud accounts to authorize, repositories to connect and invalid
+ * declared cloud accounts missing in TowerCrane, emergency account
+ * overrides, repositories to connect and invalid
  * manifests. The bell jumps and turns yellow when something needs a person;
  * clicking it opens the list.
  */
@@ -46,17 +48,18 @@ export function ProjectAlerts({
   project,
   map,
   isAdmin,
-  onProjectChange,
+  onMapChange,
 }: {
   repoId: string
   project: Project | null
   map: ResourceMap | null | undefined
   isAdmin: boolean
-  onProjectChange: (p: Project) => void
+  /** After a change that shows in the manifests' view (an override removed). */
+  onMapChange: () => void
 }) {
   const [protection, setProtection] = useState<ProtectionReport | null>(null)
-  const [accounts, setAccounts] = useState<CloudAccount[]>([])
-  const [busy, setBusy] = useState<string | null>(null)
+  // null: not loaded (or not readable by this user): no "doesn't exist" alerts then.
+  const [accounts, setAccounts] = useState<CloudAccount[] | null>(null)
   const [open, setOpen] = useState(false)
   const wrapper = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -92,20 +95,7 @@ export function ProjectAlerts({
     }
   }, [open])
 
-  const authorize = async (account: CloudAccount) => {
-    if (!project) return
-    setBusy(account.id)
-    try {
-      onProjectChange(await projectAPI.update(project.id, { cloud_account_ids: [...project.cloud_account_ids, account.id] }))
-      toast.success(`Cloud account ${account.name} authorized for ${project.name}`)
-    } catch (err) {
-      toast.error(apiError(err, 'Failed to authorize the cloud account'))
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const items = collectAlerts({ protection, project, map, accounts, isAdmin, busy, authorize })
+  const items = collectAlerts({ repoId, protection, project, map, accounts, isAdmin, onMapChange })
   const needsAttention = items.filter((i) => i.level === 'attention').length
 
   // The bell jumps when alerts appear or grow in number (not on every render).
@@ -256,23 +246,67 @@ function ProtectionChecks({ report }: { report: ProtectionReport }) {
 const code = (text: string) => <code className="font-mono font-semibold text-ink">{text}</code>
 
 function collectAlerts({
+  repoId,
   protection,
   project,
   map,
   accounts,
   isAdmin,
-  busy,
-  authorize,
+  onMapChange,
 }: {
+  repoId: string
+  onMapChange: () => void
   protection: ProtectionReport | null
   project: Project | null
   map: ResourceMap | null | undefined
-  accounts: CloudAccount[]
+  accounts: CloudAccount[] | null
   isAdmin: boolean
-  busy: string | null
-  authorize: (a: CloudAccount) => void
 }): AlertItem[] {
   const items: AlertItem[] = []
+
+  // Emergency overrides first: something runs against another account than the manifests say.
+  for (const g of map?.groups ?? []) {
+    const o = g.override
+    if (!o) continue
+    items.push({
+      id: `override-${g.name}`,
+      level: 'attention',
+      icon: Siren,
+      title: (
+        <>
+          {g.name} runs with {code(o.cloud_account)} instead of {code(o.declared_account)}
+        </>
+      ),
+      detail: (
+        <>
+          Emergency override by {o.created_by}, {new Date(o.created_at).toLocaleString()}: {o.reason}. It ends when you go back or the Group's
+          manifest names another account.
+        </>
+      ),
+      action: isAdmin ? <GroupAccountActions projectId={repoId} group={g} onChanged={onMapChange} /> : undefined,
+    })
+  }
+
+  // A group naming an account the project manifest doesn't request: its Applications fail.
+  for (const g of map?.groups ?? []) {
+    if (g.override || g.cloud_account_status !== 'not_requested') continue
+    items.push({
+      id: `not-requested-${g.name}`,
+      level: 'attention',
+      icon: Layers,
+      title: (
+        <>
+          Group {g.name} uses {code(g.cloud_account)}, which the project doesn't request
+        </>
+      ),
+      detail: (
+        <>
+          Add it to <code className="font-mono">spec.cloudAccounts</code> in {project?.manifest_file ? code(project.manifest_file) : 'project.yaml'} with a
+          pull request.
+        </>
+      ),
+    })
+  }
 
   if (protection && protection.level !== 'ok') {
     const warning = protection.level === 'warning'
@@ -293,32 +327,27 @@ function collectAlerts({
   }
 
   if (project) {
-    const byName = new Map(accounts.map((a) => [a.name, a]))
+    // Declared accounts are usable once merged (GitOps), as long as TowerCrane holds their credentials.
+    const known = new Set((accounts ?? []).map((a) => a.name))
     for (const name of project.requested_cloud_accounts) {
-      const account = byName.get(name)
-      if (account && project.cloud_account_ids.includes(account.id)) continue
+      if (accounts === null || known.has(name)) continue
       items.push({
         id: `cloud-${name}`,
         level: 'attention',
         icon: Cloud,
-        title: account ? <>Authorize the cloud account {code(name)}</> : <>Cloud account {code(name)} doesn't exist</>,
-        detail: account ? (
-          <>{project.manifest_file && code(project.manifest_file)} asks for it. Its Applications can't use it until an admin authorizes it.</>
-        ) : (
-          <>{project.manifest_file && code(project.manifest_file)} asks for it, but it isn't in TowerCrane yet.</>
+        title: <>Cloud account {code(name)} doesn't exist in TowerCrane</>,
+        detail: (
+          <>
+            {project.manifest_file && code(project.manifest_file)} declares it, but TowerCrane has no credentials with that name: its Applications
+            fail until it is created.
+          </>
         ),
         action: isAdmin ? (
-          account ? (
-            <Button size="sm" variant="attention" loading={busy === account.id} onClick={() => authorize(account)}>
-              <ShieldCheck className="h-4 w-4" /> Authorize
-            </Button>
-          ) : (
-            <Link to="/integrations?tab=cloud" className="text-xs font-semibold text-primary hover:text-primary-hover">
-              Create it in Integrations →
-            </Link>
-          )
+          <Link to="/integrations?tab=cloud" className="text-xs font-semibold text-primary hover:text-primary-hover">
+            Create it in Integrations →
+          </Link>
         ) : (
-          <span className="text-xs text-muted">An admin must {account ? 'authorize' : 'create'} it.</span>
+          <span className="text-xs text-muted">An admin must create it.</span>
         ),
       })
     }

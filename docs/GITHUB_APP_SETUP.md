@@ -111,8 +111,8 @@ Only declared Applications are checked. The PR check is off by default; enable i
    - Region: `us-east-1`
    - Endpoint URL: `http://localhost:4566`, or `http://floci:4566` if the backend runs inside the same compose
 3. **Save and verify**. TowerCrane calls STS `GetCallerIdentity` on Floci and checks the account ID.
-4. Ask for it in the project's `project.yaml` (`cloudAccounts: [floci-dev]`) and, on the project page, click
-   **Authorize floci-dev** (admins). For a project created by hand, pick it in the project's **Settings**.
+4. Declare it in the project's `project.yaml` (`cloudAccounts: [floci-dev]`) and merge: it is usable at once.
+   For a project created by hand, pick it in the project's **Settings**.
 
 tofu then runs with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and `AWS_ENDPOINT_URL` from that
 account. It never inherits the server's own AWS, database, GitHub or TowerCrane variables.

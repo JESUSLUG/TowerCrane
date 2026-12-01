@@ -1,4 +1,5 @@
 import axios from 'axios'
+import type { CloudAccountOverride } from './projects'
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1'
 
@@ -30,8 +31,14 @@ export interface MapEdge {
   kind: MapEdgeKind
 }
 
-/** "attached": the repository may use it; "not_attached": exists in TowerCrane but not attached; "unknown": no such account. */
-export type CloudAccountStatus = 'attached' | 'not_attached' | 'unknown'
+/**
+ * attached: usable as declared (in project.yaml and in TowerCrane);
+ * override: an admin's EMERGENCY override is used instead;
+ * not_requested: missing from spec.cloudAccounts of the Project manifest;
+ * not_authorized: project created by hand, and not one of the accounts an admin picked for it;
+ * unknown: no such account in TowerCrane.
+ */
+export type CloudAccountStatus = 'attached' | 'override' | 'not_requested' | 'not_authorized' | 'unknown'
 
 /**
  * An Application instance declared in .towercrane/: the Application itself,
@@ -82,7 +89,9 @@ export interface MapGroup {
   after: string[]
   cloud_account: string
   cloud_account_status: CloudAccountStatus
-  /** Details of the cloud account, when it is attached to the repository. */
+  /** An admin's emergency override: `account` is then the overriding one. */
+  override?: CloudAccountOverride
+  /** Details of the account the group runs with, when it is usable. */
   account?: {
     name: string
     provider: 'aws'

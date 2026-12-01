@@ -19,6 +19,7 @@ import { atLeast } from '../lib/roles'
 import { cloudAccountStatus } from '../components/GroupCloud'
 import { GroupDiagram } from '../components/GroupDiagram'
 import { JobsPanel } from '../components/JobsPanel'
+import { GroupAccountActions, OverrideSummary } from '../components/GroupAccountOverride'
 
 /** One group: the cloud account it applies to, its promotion order and its Applications. */
 export function GroupPage() {
@@ -96,22 +97,25 @@ export function GroupPage() {
           <RolloutPanel repoId={repo_id} isAdmin={isAdmin} group={group.name} />
 
           <div className="mb-8 mt-8 grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <CardHeader>
+            <Card className="lg:col-span-2" highlight={group.override ? 'danger' : undefined}>
+              <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <CardTitle
                   icon={<Cloud className="h-4 w-4 text-primary" />}
                   title="Cloud provider"
                   description="Every Application of this group is applied with this cloud account (spec.cloudAccount of the Group)."
                 />
+                {isAdmin && <GroupAccountActions projectId={repo_id} group={group} onChanged={load} />}
               </CardHeader>
               <CardBody className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-lg font-semibold text-ink">{group.cloud_account}</span>
+                  <span className="font-mono text-lg font-semibold text-ink">{group.override?.cloud_account ?? group.cloud_account}</span>
+                  {group.override && <span className="font-mono text-sm text-muted line-through">{group.cloud_account}</span>}
                   <StatusBadge {...cloudAccountStatus[group.cloud_account_status]} />
                   {group.account && (
                     <StatusBadge {...(group.account.verified ? { state: 'ok', label: 'Verified' } : { state: 'inert', label: 'Not verified' })} />
                   )}
                 </div>
+                <OverrideSummary group={group} />
                 {group.account ? (
                   <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
                     <Detail label="Provider" value={group.account.provider.toUpperCase()} />
@@ -121,13 +125,28 @@ export function GroupPage() {
                   </dl>
                 ) : (
                   <p className="text-sm text-muted">
-                    {group.cloud_account_status === 'not_attached'
-                      ? 'This cloud account exists in TowerCrane but is not attached to this repository, so its Applications fail until an admin attaches it in '
-                      : 'There is no cloud account with this name in TowerCrane. Create it in Integrations and attach it to the repository in '}
-                    <Link to="/repositories" className="text-primary hover:underline">
-                      Repositories
-                    </Link>
-                    .
+                    {group.cloud_account_status === 'not_requested' ? (
+                      <>
+                        The project manifest doesn't list this account: add it to <code className="font-mono">spec.cloudAccounts</code> in
+                        project.yaml with a pull request.
+                      </>
+                    ) : group.cloud_account_status === 'not_authorized' ? (
+                      <>
+                        This project was created by hand and this isn't one of its accounts: an admin can add it in the project's{' '}
+                        <Link to={`/projects/${repo_id}`} className="text-primary hover:underline">
+                          Settings
+                        </Link>
+                        .
+                      </>
+                    ) : (
+                      <>
+                        There is no cloud account with this name in TowerCrane:{' '}
+                        <Link to="/integrations?tab=cloud" className="text-primary hover:underline">
+                          create it in Integrations
+                        </Link>
+                        .
+                      </>
+                    )}
                   </p>
                 )}
               </CardBody>

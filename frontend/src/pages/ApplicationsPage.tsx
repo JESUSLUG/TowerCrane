@@ -94,7 +94,13 @@ export function ApplicationsPage() {
         }
         actions={
           <>
-            <ProjectAlerts repoId={repo_id} project={project} map={map} isAdmin={isAdmin} onProjectChange={setProject} />
+            <ProjectAlerts
+              repoId={repo_id}
+              project={project}
+              map={map}
+              isAdmin={isAdmin}
+              onMapChange={reloadMap}
+            />
             <ButtonLink to={`/projects/${repo_id}/operations`}>
               <Settings2 className="h-4 w-4" /> Operations
             </ButtonLink>
@@ -112,6 +118,8 @@ export function ApplicationsPage() {
         <ProjectSettings
           open={settings}
           project={project}
+          map={map}
+          onMapChange={reloadMap}
           onSaved={(p) => {
             setProject(p)
             setSettings(false)

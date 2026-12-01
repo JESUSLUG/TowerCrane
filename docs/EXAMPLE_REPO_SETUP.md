@@ -64,8 +64,8 @@ spec:
 ```
 
 What it shows:
-- Connecting the three repositories creates the `platform` project from `project.yaml`; an admin then
-  authorizes the cloud account it requests.
+- Connecting the three repositories creates the `platform` project from `project.yaml`. The cloud account
+  it declares is usable right away, as long as it exists in TowerCrane.
 - A commit in `towercrane-apps` only plans the Applications whose code it touches; a commit in
   `towercrane-platform` plans the ones whose manifest or group changed.
 - State in S3 (`towercrane-tfstate-<account>`), one key per repository and unit; Terragrunt creates the

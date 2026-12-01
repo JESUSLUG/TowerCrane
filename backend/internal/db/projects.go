@@ -26,8 +26,8 @@ type Project struct {
 	// ManifestFile is the Project manifest (kind: Project) that defines the
 	// project ("" for a project created by hand).
 	ManifestFile string `json:"manifest_file,omitempty"`
-	// RequestedCloudAccounts: what the Project manifest asks for (names);
-	// only the ones an admin authorized are usable.
+	// RequestedCloudAccounts: the accounts the Project manifest declares
+	// (names); usable as declared when they exist in TowerCrane.
 	RequestedCloudAccounts []string `json:"requested_cloud_accounts"`
 	// MissingSources: repositories the manifest lists that aren't connected.
 	MissingSources []string `json:"missing_sources"`

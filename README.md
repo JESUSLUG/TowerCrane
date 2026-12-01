@@ -9,9 +9,9 @@ It is a work in progress and still changing often, so expect rough edges.
 
 ## How it works (today)
 
-1. **Declare a project** with a `project.yaml` (`kind: Project`): its code repositories and the cloud accounts it asks for.
+1. **Declare a project** with a `project.yaml` (`kind: Project`): its code repositories and the cloud accounts it uses.
 2. **Describe the policy next to it**: Applications (what to apply, from which repository), Groups (where to apply it and in which order) and Jobs (what to bring up and tear down on a schedule).
-3. **Connect the repositories** through the TowerCrane GitHub App. The project appears on its own; an admin authorizes the cloud accounts it asks for, once.
+3. **Connect the repositories** through the TowerCrane GitHub App. The project appears on its own, using the cloud accounts it declares (they must exist in TowerCrane).
 4. **Merge.** TowerCrane reads the default branches (polling every 3 minutes, or on **Refresh**) and starts a **rollout**. It plans the Applications the merge affects in dependency order, checks each plan against its policy, and then applies it, waits for a "yes" or rejects it.
 
 ```yaml
@@ -36,7 +36,7 @@ spec:
         blocks: ["*"]
 ```
 
-**Merging is the approval.** The intent is that what is merged on the default branch *is* the policy. Who can change the manifests is left to GitHub (branch protection, `CODEOWNERS`, required reviews), and TowerCrane tries to show on the project page whether that protection is in place. The one thing a manifest can't grant is cloud credentials: an admin authorizes each account.
+**Merging is the approval.** The intent is that what is merged on the default branch *is* the policy. Who can change the manifests is left to GitHub (branch protection, `CODEOWNERS`, required reviews), and TowerCrane tries to show on the project page whether that protection is in place. Cloud accounts follow the same idea: the accounts `project.yaml` declares are usable as soon as they are merged (they only need to exist in TowerCrane, which holds the credentials). Using any other account is an admin's emergency switch.
 
 The full reference is in [docs/MANIFESTS.md](./docs/MANIFESTS.md).
 
@@ -60,7 +60,8 @@ These are the pieces that exist today. Most of them have only been tried in smal
 - **Groups** (`kind: Group`) set the cloud account of their Applications and their promotion order (`after: [sandbox]`).
 - An Application listed in several groups runs as **one instance per group** (`vpc@sandbox`, `vpc@prod`), each with its own history, approvals and baseline.
 - **`dependsOn`** orders Applications inside a group, or across groups by naming the instance (`vpc@general-us-east-1`).
-- **Several cloud accounts per project.** A project asks for them in `project.yaml`, and can only use the ones an admin authorized.
+- **Several cloud accounts per project.** `project.yaml` declares the ones it needs and they are usable once merged; they must exist in TowerCrane.
+- **Emergency account switch** (admins only): run a group with an account its manifest doesn't name, with a reason and the group's name typed to confirm. It shows in the project's alerts and in every operation log that uses it, and ends when an admin goes back or the group's manifest names another account.
 - TowerCrane passes `TOWERCRANE_GROUP`, `TOWERCRANE_APPLICATION`, `TOWERCRANE_INSTANCE` and `TOWERCRANE_CLOUD_ACCOUNT` to the run, so shared code can keep one state per group.
 
 ### Rollouts and operations
@@ -77,6 +78,9 @@ These are the pieces that exist today. Most of them have only been tried in smal
 - **Application pages** with logs, operations and manifest tabs.
 - **Resource map** of the Terraform code.
 - **Team** page with roles, **Integrations** (GitHub App, cloud providers) and first-run **setup**.
+- **Project alerts behind a bell**: GitHub protection of the manifests, declared cloud accounts missing in TowerCrane, repositories to connect, invalid manifests and active emergency overrides. The bell jumps and turns yellow when something needs a person.
+- Forms open in **dialogs**, destructive actions ask for **confirmation** (typing the name for the irreversible ones), results show as **toasts**, and tabs live in the URL.
+- Projects and the manifests' view are **cached** in the browser and refreshed in the background (or with **Refresh**), so pages show at once.
 - Views are built from the last commit TowerCrane read, and show which commit they reflect.
 
 ### Engines
@@ -85,7 +89,7 @@ These are the pieces that exist today. Most of them have only been tried in smal
 
 ### Access and security
 - Sign in with **email/password** or **GitHub OAuth**.
-- Roles: **member** (view, plan), **approver** (+ confirm plans, run Jobs) and **admin** (+ repositories, cloud accounts and their authorization, destroy, emergency mode, users, integrations). Roles can come from the Team page, from a mapped GitHub team, or from `TOWERCRANE_ADMINS`.
+- Roles: **member** (view, plan), **approver** (+ confirm plans, run Jobs) and **admin** (+ repositories, cloud accounts, destroy, emergency mode and account switch, users, integrations). Roles can come from the Team page, from a mapped GitHub team, or from `TOWERCRANE_ADMINS`.
 - Cloud credentials and GitHub tokens are encrypted at rest (`TOWERCRANE_ENCRYPTION_KEY`).
 - Weak or example `JWT_SECRET` values are refused at startup, and CORS only allows `FRONTEND_URL` (plus `TOWERCRANE_CORS_ORIGINS`).
 - TowerCrane doesn't store application secrets. Infrastructure reads them from the cloud (e.g. AWS Secrets Manager), and `tofu` never inherits the server's own credentials.
@@ -143,10 +147,10 @@ Open `http://localhost:5173`.
 
 ### 4. Connect a cloud account and a project
 
-1. **Integrations → Cloud providers:** add Floci with account `000000000000`, keys `test` / `test`, region `us-east-1` and endpoint `http://localhost:4566`.
+1. **Integrations → Cloud providers:** add Floci named `floci-dev`, with account `000000000000`, keys `test` / `test`, region `us-east-1` and endpoint `http://localhost:4566`.
 2. Add a `project.yaml` and the manifests to your repository (see [docs/MANIFESTS.md](./docs/MANIFESTS.md)).
 3. **Repositories:** connect it (and its code repositories) through the GitHub App. The project appears in **Projects**.
-4. On the project page, **Authorize** the cloud account it asks for, then **Refresh**.
+4. Make sure `project.yaml` declares that account (`cloudAccounts: [floci-dev]`), then **Refresh** on the project page.
 
 The example repositories (one repository with everything, and configuration and code apart) are described in [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md).
 

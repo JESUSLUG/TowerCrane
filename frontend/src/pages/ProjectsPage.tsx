@@ -58,8 +58,8 @@ export function ProjectsPage() {
         description={
           <>
             A repository with a <code className="font-mono">kind: Project</code> manifest (e.g. <code className="font-mono">project.yaml</code>)
-            becomes a project as soon as it's connected: it names the code repositories and requests cloud accounts, which an admin
-            authorizes once.
+            becomes a project as soon as it's connected: it names the code repositories and the cloud accounts it uses, which must exist in
+            TowerCrane.
           </>
         }
         actions={
@@ -144,11 +144,10 @@ export function ProjectsPage() {
 
 /** What a project still needs from an admin, or null. */
 function needsAttention(p: Project, accounts: CloudAccount[]): string | null {
-  const pending = p.requested_cloud_accounts.filter((name) => {
-    const a = accounts.find((x) => x.name === name)
-    return !a || !p.cloud_account_ids.includes(a.id)
-  })
-  if (pending.length > 0) return `${pending.length} cloud account(s) to authorize`
+  // Declared accounts are usable once merged; they only need to exist in TowerCrane.
+  // (No accounts loaded: this user can't read them, so don't guess.)
+  const missing = accounts.length === 0 ? [] : p.requested_cloud_accounts.filter((name) => !accounts.some((x) => x.name === name))
+  if (missing.length > 0) return `${missing.length} cloud account(s) missing in TowerCrane`
   if (p.missing_sources.length > 0) return `${p.missing_sources.length} repository(ies) to connect`
   return null
 }
