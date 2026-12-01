@@ -1,10 +1,11 @@
 import { ReactNode } from 'react'
 import { Link, NavLink } from 'react-router-dom'
-import { LayoutDashboard, GitBranch, LogOut, Boxes, Users, Plug, FolderGit2 } from 'lucide-react'
+import { LayoutDashboard, GitBranch, LogOut, Users, Plug, FolderGit2 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { cn } from '../lib/utils'
 import { atLeast, roleLabels } from '../lib/roles'
 import { Avatar } from './ui/Avatar'
+import { LogoMark } from './ui/Logo'
 
 const navItems = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -17,17 +18,15 @@ const navItems = [
 const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   cn(
     'flex h-10 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 text-sm transition-colors',
-    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-    isActive ? 'bg-primary-soft font-semibold text-primary-ink' : 'font-medium text-ink hover:bg-subtle'
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60',
+    isActive ? 'bg-primary font-semibold text-white' : 'font-medium text-white/75 hover:bg-white/10 hover:text-white'
   )
 
 function Logo() {
   return (
-    <Link to="/dashboard" className="flex items-center gap-2 px-1">
-      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary">
-        <Boxes className="h-4 w-4 text-white" />
-      </span>
-      <span className="text-base font-bold tracking-tight text-ink">TowerCrane</span>
+    <Link to="/dashboard" className="flex items-center gap-2 rounded-lg px-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60">
+      <LogoMark tone="color" className="h-9 w-9" />
+      <span className="text-base font-bold tracking-tight text-white">TowerCrane</span>
     </Link>
   )
 }
@@ -41,7 +40,7 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-canvas text-ink">
       {/* Desktop sidebar */}
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-60 flex-col border-r border-line bg-surface px-3 py-5 lg:flex">
+      <aside className="fixed inset-y-0 left-0 z-20 hidden w-60 flex-col bg-nav px-3 py-5 lg:flex">
         <Logo />
         <nav aria-label="Main" className="mt-8 flex flex-col gap-1">
           {visibleNav.map(({ to, label, icon: Icon }) => (
@@ -52,18 +51,18 @@ export function Layout({ children }: { children: ReactNode }) {
           ))}
         </nav>
         {user && (
-          <div className="mt-auto flex items-center gap-2.5 border-t border-line px-1 pt-4">
+          <div className="mt-auto flex items-center gap-2.5 border-t border-white/10 px-1 pt-4">
             <Avatar src={user.avatar_url} name={displayName} />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium text-ink">{displayName}</p>
-              {user.role && <p className="text-xs text-muted">{roleLabels[user.role]}</p>}
+              <p className="truncate text-sm font-medium text-white">{displayName}</p>
+              {user.role && <p className="text-xs text-white/60">{roleLabels[user.role]}</p>}
             </div>
             <button
               type="button"
               onClick={logout}
               aria-label="Log out"
               title="Log out"
-              className="rounded-lg p-2 text-muted transition hover:bg-danger-soft hover:text-danger"
+              className="rounded-lg p-2 text-white/60 transition hover:bg-white/10 hover:text-white"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -72,14 +71,14 @@ export function Layout({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Mobile top bar */}
-      <header className="sticky top-0 z-20 border-b border-line bg-surface lg:hidden">
+      <header className="sticky top-0 z-20 bg-nav lg:hidden">
         <div className="flex items-center justify-between px-4 py-3">
           <Logo />
           <button
             type="button"
             onClick={logout}
             aria-label="Log out"
-            className="rounded-lg p-2 text-muted transition hover:bg-danger-soft hover:text-danger"
+            className="rounded-lg p-2 text-white/60 transition hover:bg-white/10 hover:text-white"
           >
             <LogOut className="h-4 w-4" />
           </button>

@@ -1,5 +1,5 @@
 /**
- * Design tokens (Option A · Lavender Light). Every color is a CSS variable
+ * Design tokens (Option A · Lavender Light, brand kit colors). Every color is a CSS variable
  * defined in src/index.css, so a theme is just a different set of variables.
  * Use these semantic names in components, never raw palette colors.
  */
@@ -19,6 +19,7 @@ export default {
         subtle: token('subtle'),
         line: { DEFAULT: token('line'), strong: token('line-strong') },
         ink: token('ink'),
+        nav: token('nav'),
         muted: token('muted'),
         primary: {
           DEFAULT: token('primary'),
@@ -49,8 +50,8 @@ export default {
         control: '10px',
       },
       boxShadow: {
-        card: '0 1px 2px rgba(28, 22, 49, 0.04)',
-        pop: '0 8px 24px -6px rgba(28, 22, 49, 0.16)',
+        card: '0 1px 2px rgba(30, 27, 75, 0.04)',
+        pop: '0 8px 24px -6px rgba(30, 27, 75, 0.16)',
       },
       animation: {
         'fade-in': 'fadeIn 0.2s ease-out',

@@ -14,8 +14,8 @@ FROM ghcr.io/opentofu/opentofu:1.9.1 AS tofu
 FROM alpine:3.20 AS terragrunt
 ARG TERRAGRUNT_VERSION=v1.2.1
 RUN apk --no-cache add curl \
- && curl -fsSLO https://github.com/gruntwork-io/terragrunt/releases/download/${TERRAGRUNT_VERSION}/terragrunt_linux_amd64 \
- && curl -fsSLO https://github.com/gruntwork-io/terragrunt/releases/download/${TERRAGRUNT_VERSION}/SHA256SUMS \
+ && curl -fsSLO --retry 5 --retry-all-errors https://github.com/gruntwork-io/terragrunt/releases/download/${TERRAGRUNT_VERSION}/terragrunt_linux_amd64 \
+ && curl -fsSLO --retry 5 --retry-all-errors https://github.com/gruntwork-io/terragrunt/releases/download/${TERRAGRUNT_VERSION}/SHA256SUMS \
  && grep " terragrunt_linux_amd64$" SHA256SUMS | sha256sum -c - \
  && install -m 0755 terragrunt_linux_amd64 /usr/local/bin/terragrunt
 
