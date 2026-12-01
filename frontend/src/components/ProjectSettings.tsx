@@ -11,6 +11,7 @@ import { Alert } from './ui/Alert'
 import { Field, Input } from './ui/Field'
 import { ChipPicker } from './ChipPicker'
 import { toast } from '../lib/toast'
+import { forgetProject } from '../hooks/useProject'
 
 /** Admins: rename a project, change its code repositories and cloud accounts, or delete it. */
 export function ProjectSettings({
@@ -88,6 +89,7 @@ export function ProjectSettings({
     if (!ok) return
     try {
       await projectAPI.remove(project.id)
+      forgetProject(project.id)
       toast.success(`Project ${project.name} deleted`)
       navigate('/projects')
     } catch (err) {

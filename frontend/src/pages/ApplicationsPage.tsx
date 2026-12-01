@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Boxes, Layers, Link2, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Layout } from '../components/Layout'
@@ -6,7 +6,6 @@ import { Card, CardBody } from '../components/ui/Card'
 import { Button, ButtonLink } from '../components/ui/Button'
 import { ProjectSettings } from '../components/ProjectSettings'
 import { ProjectAlerts } from '../components/ProjectAlerts'
-import { projectAPI, type Project } from '../api/projects'
 import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
@@ -18,6 +17,7 @@ import { RefreshButton } from '../components/RefreshButton'
 import { timeAgo } from '../lib/utils'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
+import { useProject } from '../hooks/useProject'
 import { RolloutPanel } from '../components/RolloutPanel'
 import type { MapApplication } from '../api/resourceMap'
 import { GroupCard } from '../components/GroupCloud'
@@ -31,14 +31,15 @@ export function ApplicationsPage() {
   const { repo_id = '' } = useParams<{ repo_id: string }>()
   const { user } = useAuth()
   const isAdmin = atLeast(user?.role, 'admin')
-  const [project, setProject] = useState<Project | null>(null)
+  // Cached: the name, Settings and alerts show at once; refreshed in the background.
+  const { project, setProject, reload: reloadProject } = useProject(repo_id)
   const [settings, setSettings] = useState(false)
-  const { map, error, refreshing, loading, reload: load } = useResourceMap(repo_id)
-
-  useEffect(() => {
-    projectAPI.get(repo_id).then(setProject).catch(() => undefined)
-  }, [repo_id])
-
+  const { map, error, refreshing, loading, reload: reloadMap } = useResourceMap(repo_id)
+  // A new commit can change project.yaml (requested cloud accounts, code repositories).
+  const load = () => {
+    reloadMap()
+    reloadProject()
+  }
 
   const apps = map?.applications ?? []
   const groups = map?.groups ?? []

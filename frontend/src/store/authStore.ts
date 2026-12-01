@@ -1,4 +1,5 @@
 import { clearResourceMapCache } from '../hooks/useResourceMap'
+import { clearProjectCache } from '../hooks/useProject'
 import { create } from 'zustand'
 import axios from 'axios'
 import type { Role, RoleSources } from '../lib/roles'
@@ -62,6 +63,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
     localStorage.removeItem('auth_token')
     clearResourceMapCache()
+    clearProjectCache()
     delete axios.defaults.headers.common['Authorization']
     set({ token: null, user: null })
   },

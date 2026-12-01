@@ -15,6 +15,7 @@ import { Field, Input, Select } from '../components/ui/Field'
 import { ChipPicker } from '../components/ChipPicker'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { projectAPI, type Project, type ProjectRepository } from '../api/projects'
+import { useProjects } from '../hooks/useProject'
 import { apiError, integrationAPI, type CloudAccount } from '../api/admin'
 import { useAuth } from '../hooks/useAuth'
 import { atLeast } from '../lib/roles'
@@ -38,17 +39,12 @@ export function ProjectsPage() {
   const { user } = useAuth()
   const isAdmin = atLeast(user?.role, 'admin')
   const navigate = useNavigate()
-  const [projects, setProjects] = useState<Project[] | null>(null)
+  const { projects, error } = useProjects()
   const [repos, setRepos] = useState<ProjectRepository[]>([])
   const [accounts, setAccounts] = useState<CloudAccount[]>([])
-  const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
   useEffect(() => {
-    projectAPI
-      .list()
-      .then(setProjects)
-      .catch((err) => setError(apiError(err, 'Failed to load projects')))
     listConnectedRepositories().then(setRepos).catch(() => undefined)
     integrationAPI.cloudAccounts().then(setAccounts).catch(() => undefined)
   }, [])
