@@ -53,6 +53,7 @@ export function GroupPage() {
         <>
           <PageHeader
             back={{ to: `/projects/${repo_id}`, label: 'Project' }}
+            docTitle={`Group ${group.name}`}
             title={
               <span className="flex items-center gap-2">
                 <Layers className="h-6 w-6 text-primary" aria-hidden="true" /> {group.name}

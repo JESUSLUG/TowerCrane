@@ -2,6 +2,8 @@ import { BrowserRouter as Router, Routes, Route, Navigate, useParams } from 'rea
 import { useAuth } from './hooks/useAuth'
 import { useAuthStore } from './store/authStore'
 import { Spinner } from './components/ui/Spinner'
+import { Toaster } from './components/ui/Toaster'
+import { ConfirmProvider } from './components/ui/ConfirmDialog'
 import { LoginPage } from './pages/LoginPage'
 import { AuthCallback } from './pages/AuthCallback'
 import { DashboardPage } from './pages/DashboardPage'
@@ -132,7 +134,10 @@ function AppContent() {
 function App() {
   return (
     <Router>
-      <AppContent />
+      <ConfirmProvider>
+        <AppContent />
+      </ConfirmProvider>
+      <Toaster />
     </Router>
   )
 }

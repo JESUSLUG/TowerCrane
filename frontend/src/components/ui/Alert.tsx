@@ -1,5 +1,5 @@
 import { HTMLAttributes } from 'react'
-import { AlertTriangle, CheckCircle2, Info, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
 type AlertTone = 'danger' | 'attention' | 'info' | 'success'
@@ -13,9 +13,12 @@ const tones: Record<AlertTone, { box: string; icon: typeof Info }> = {
 
 interface AlertProps extends HTMLAttributes<HTMLDivElement> {
   tone?: AlertTone
+  /** Shows a × that calls this. */
+  onDismiss?: () => void
 }
 
-export function Alert({ tone = 'danger', className, children, ...props }: AlertProps) {
+/** State that belongs to the page or form. For the result of an action, use toast. */
+export function Alert({ tone = 'danger', className, children, onDismiss, ...props }: AlertProps) {
   const { box, icon: Icon } = tones[tone]
   return (
     <div
@@ -24,7 +27,17 @@ export function Alert({ tone = 'danger', className, children, ...props }: AlertP
       {...props}
     >
       <Icon className="mt-0.5 h-4 w-4 flex-shrink-0" aria-hidden="true" />
-      <div className="min-w-0 break-words">{children}</div>
+      <div className="min-w-0 flex-1 break-words">{children}</div>
+      {onDismiss && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss"
+          className="-my-1 -mr-2 rounded-md p-1 opacity-70 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
     </div>
   )
 }

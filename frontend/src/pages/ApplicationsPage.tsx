@@ -5,7 +5,7 @@ import { Layout } from '../components/Layout'
 import { Card, CardBody } from '../components/ui/Card'
 import { Button, ButtonLink } from '../components/ui/Button'
 import { ProjectSettings } from '../components/ProjectSettings'
-import { ProjectNotices } from '../components/ProjectNotices'
+import { ProjectAlerts } from '../components/ProjectAlerts'
 import { projectAPI, type Project } from '../api/projects'
 import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
@@ -16,7 +16,6 @@ import { StatusBadge } from '../components/ui/StatusBadge'
 import { ApplicationMeta } from '../components/ApplicationMeta'
 import { RefreshButton } from '../components/RefreshButton'
 import { timeAgo } from '../lib/utils'
-import { ProtectionStatus } from '../components/ProtectionStatus'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
 import { RolloutPanel } from '../components/RolloutPanel'
@@ -94,11 +93,12 @@ export function ApplicationsPage() {
         }
         actions={
           <>
+            <ProjectAlerts repoId={repo_id} project={project} map={map} isAdmin={isAdmin} onProjectChange={setProject} />
             <ButtonLink to={`/projects/${repo_id}/operations`}>
               <Settings2 className="h-4 w-4" /> Operations
             </ButtonLink>
             {isAdmin && project && (
-              <Button variant={settings ? 'secondary' : 'ghost'} onClick={() => setSettings(!settings)}>
+              <Button variant="ghost" onClick={() => setSettings(true)}>
                 <SlidersHorizontal className="h-4 w-4" /> Settings
               </Button>
             )}
@@ -107,8 +107,9 @@ export function ApplicationsPage() {
         }
       />
 
-      {settings && project && (
+      {project && (
         <ProjectSettings
+          open={settings}
           project={project}
           onSaved={(p) => {
             setProject(p)
@@ -118,19 +119,7 @@ export function ApplicationsPage() {
           onClose={() => setSettings(false)}
         />
       )}
-      {project && <ProjectNotices project={project} isAdmin={isAdmin} onChange={setProject} />}
       {error && <Alert className="mb-6">{error}</Alert>}
-      <ProtectionStatus repoId={repo_id} />
-      {(map?.manifest_warnings?.length ?? 0) > 0 && (
-        <Alert tone="info" className="mb-6">
-          {map!.manifest_warnings!.join(' · ')}
-        </Alert>
-      )}
-      {(map?.manifest_errors?.length ?? 0) > 0 && (
-        <Alert tone="attention" className="mb-6">
-          Invalid manifests were ignored: {map!.manifest_errors!.join(' · ')}
-        </Alert>
-      )}
 
       {/* With groups, each group's page holds its rollout; here only the ungrouped one. */}
       <RolloutPanel repoId={repo_id} isAdmin={isAdmin} ungroupedOnly={groups.length > 0} />

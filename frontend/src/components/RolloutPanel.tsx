@@ -12,6 +12,7 @@ import { rolloutAPI, type Rollout, type RolloutItem, type RolloutItemStatus } fr
 import { rolloutItemStatus, rolloutStatus } from '../lib/status'
 import { cn } from '../lib/utils'
 import { OperationLog } from './OperationLog'
+import { toast } from '../lib/toast'
 import { InstanceName, appNames, splitInstance } from './InstanceName'
 
 const retryable: RolloutItemStatus[] = ['failed', 'blocked', 'rejected', 'discarded', 'skipped', 'unchanged']
@@ -65,7 +66,6 @@ export function RolloutPanel({
   fallback?: ReactNode
 }) {
   const [rollouts, setRollouts] = useState<Rollout[]>([])
-  const [error, setError] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [openLogs, setOpenLogs] = useState<Set<string>>(new Set())
@@ -111,14 +111,14 @@ export function RolloutPanel({
     return <>{fallback}</>
   }
 
-  const run = async (key: string, fn: () => Promise<Rollout>) => {
+  const run = async (key: string, fn: () => Promise<Rollout>, done?: string) => {
     setBusy(key)
-    setError(null)
     try {
       await fn()
       load()
+      if (done) toast.success(done)
     } catch (err) {
-      setError(apiError(err, 'Action failed'))
+      toast.error(apiError(err, 'The rollout action failed'))
     } finally {
       setBusy(null)
     }
@@ -152,7 +152,7 @@ export function RolloutPanel({
         </div>
       </CardHeader>
       <CardBody className="space-y-3">
-        {(error || loadError) && <Alert>{error || loadError}</Alert>}
+        {loadError && <Alert>{loadError}</Alert>}
         <ol className="space-y-2">
           {items.map((item, index) => {
             const reason = waitingReason(item, byApp)
@@ -226,8 +226,10 @@ export function RolloutPanel({
                               variant="ghost"
                               loading={busy === `pause-${item.application}`}
                               onClick={() =>
-                                run(`pause-${item.application}`, () =>
-                                  rolloutAPI.action(latest.id, item.application, item.paused ? 'resume' : 'pause')
+                                run(
+                                  `pause-${item.application}`,
+                                  () => rolloutAPI.action(latest.id, item.application, item.paused ? 'resume' : 'pause'),
+                                  `${splitInstance(item.application).app} ${item.paused ? 'resumed' : 'paused'}`
                                 )
                               }
                               aria-label={item.paused ? 'Resume' : 'Pause'}
@@ -244,7 +246,11 @@ export function RolloutPanel({
                             variant="secondary"
                             loading={busy === `retry-${item.application}`}
                             onClick={() =>
-                              run(`retry-${item.application}`, () => rolloutAPI.action(latest.id, item.application, 'retry'))
+                              run(
+                                `retry-${item.application}`,
+                                () => rolloutAPI.action(latest.id, item.application, 'retry'),
+                                `${splitInstance(item.application).app} queued again`
+                              )
                             }
                           >
                             {busy !== `retry-${item.application}` && <RotateCcw className="h-4 w-4" />}{' '}

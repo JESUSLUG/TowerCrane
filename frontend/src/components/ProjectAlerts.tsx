@@ -1,0 +1,384 @@
+import { ReactNode, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  Bell,
+  BellDot,
+  CheckCircle2,
+  ChevronDown,
+  CircleHelp,
+  Cloud,
+  FileWarning,
+  GitBranch,
+  Info,
+  ShieldAlert,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react'
+import { protectionAPI, type ProtectionReport } from '../api/protection'
+import { projectAPI, type Project } from '../api/projects'
+import { apiError, integrationAPI, type CloudAccount } from '../api/admin'
+import type { ResourceMap } from '../api/resourceMap'
+import { Button } from './ui/Button'
+import { toast } from '../lib/toast'
+import { cn } from '../lib/utils'
+
+type Level = 'attention' | 'info'
+
+interface AlertItem {
+  id: string
+  level: Level
+  icon: typeof Info
+  title: ReactNode
+  detail?: ReactNode
+  action?: ReactNode
+  /** Extra content shown when the item is expanded. */
+  more?: ReactNode
+}
+
+/**
+ * The project's alerts behind a bell: GitHub protection of the manifests,
+ * cloud accounts to authorize, repositories to connect and invalid
+ * manifests. The bell jumps and turns yellow when something needs a person;
+ * clicking it opens the list.
+ */
+export function ProjectAlerts({
+  repoId,
+  project,
+  map,
+  isAdmin,
+  onProjectChange,
+}: {
+  repoId: string
+  project: Project | null
+  map: ResourceMap | null | undefined
+  isAdmin: boolean
+  onProjectChange: (p: Project) => void
+}) {
+  const [protection, setProtection] = useState<ProtectionReport | null>(null)
+  const [accounts, setAccounts] = useState<CloudAccount[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  const wrapper = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    protectionAPI
+      .get(repoId)
+      .then(setProtection)
+      .catch(() => setProtection(null))
+  }, [repoId])
+
+  useEffect(() => {
+    integrationAPI.cloudAccounts().then(setAccounts).catch(() => undefined)
+  }, [])
+
+  // Close on a click outside or Esc (focus goes back to the bell).
+  useEffect(() => {
+    if (!open) return
+    const onPointer = (e: MouseEvent) => {
+      if (!wrapper.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        button.current?.focus()
+      }
+    }
+    document.addEventListener('mousedown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const authorize = async (account: CloudAccount) => {
+    if (!project) return
+    setBusy(account.id)
+    try {
+      onProjectChange(await projectAPI.update(project.id, { cloud_account_ids: [...project.cloud_account_ids, account.id] }))
+      toast.success(`Cloud account ${account.name} authorized for ${project.name}`)
+    } catch (err) {
+      toast.error(apiError(err, 'Failed to authorize the cloud account'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const items = collectAlerts({ protection, project, map, accounts, isAdmin, busy, authorize })
+  const needsAttention = items.filter((i) => i.level === 'attention').length
+
+  // The bell jumps when alerts appear or grow in number (not on every render).
+  const [jump, setJump] = useState(0)
+  const seen = useRef(0)
+  useEffect(() => {
+    if (needsAttention > seen.current) setJump((n) => n + 1)
+    seen.current = needsAttention
+  }, [needsAttention])
+
+  const BellIcon = items.length > 0 ? BellDot : Bell
+  const label =
+    needsAttention > 0
+      ? `${needsAttention} alert${needsAttention === 1 ? '' : 's'} need attention`
+      : items.length > 0
+        ? `${items.length} notice${items.length === 1 ? '' : 's'}`
+        : 'No alerts'
+
+  return (
+    <div ref={wrapper} className="relative">
+      <button
+        ref={button}
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={label}
+        title={label}
+        className={cn(
+          'relative inline-flex h-10 w-10 items-center justify-center rounded-control transition-colors duration-150',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
+          needsAttention > 0
+            ? 'bg-attention text-ink hover:bg-attention-hover'
+            : open
+              ? 'bg-subtle text-ink'
+              : 'text-muted hover:bg-subtle hover:text-ink'
+        )}
+      >
+        <span key={jump} className={cn('inline-flex', jump > 0 && 'motion-safe:animate-bell')}>
+          <BellIcon className="h-5 w-5" aria-hidden="true" />
+        </span>
+        {needsAttention > 0 && (
+          <span className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-ink px-1 text-[11px] font-bold text-white ring-2 ring-canvas">
+            {needsAttention}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Project alerts"
+          className="absolute left-0 top-full z-30 mt-2 w-[min(28rem,calc(100vw-2rem))] animate-fade-in overflow-hidden rounded-xl border border-line bg-surface shadow-pop lg:left-auto lg:right-0"
+        >
+          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <p className="text-sm font-semibold text-ink">Alerts</p>
+            <span className="text-xs text-muted">{project?.name}</span>
+          </div>
+          <div className="max-h-[min(70vh,32rem)] overflow-y-auto">
+            {items.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
+                <span className="rounded-full bg-success-soft p-2.5">
+                  <CheckCircle2 className="h-5 w-5 text-success" aria-hidden="true" />
+                </span>
+                <p className="text-sm font-semibold text-ink">All clear</p>
+                <p className="text-xs text-muted">
+                  {protection?.level === 'ok'
+                    ? `The manifests are protected on ${protection.branch} and nothing is waiting for an admin.`
+                    : 'Nothing is waiting for an admin.'}
+                </p>
+              </div>
+            ) : (
+              <ul className="divide-y divide-line">
+                {items.map((item) => (
+                  <AlertRow key={item.id} item={item} />
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AlertRow({ item }: { item: AlertItem }) {
+  const [expanded, setExpanded] = useState(false)
+  const Icon = item.icon
+  return (
+    <li className="px-4 py-3">
+      <div className="flex items-start gap-3">
+        <span
+          className={cn(
+            'mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg',
+            item.level === 'attention' ? 'bg-attention-soft text-attention-ink' : 'bg-primary-soft text-primary'
+          )}
+        >
+          <Icon className="h-4 w-4" aria-hidden="true" />
+        </span>
+        <div className="min-w-0 flex-1 text-sm">
+          <p className="font-medium text-ink">{item.title}</p>
+          {item.detail && <div className="mt-0.5 break-words text-xs text-muted">{item.detail}</div>}
+          {(item.action || item.more) && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {item.action}
+              {item.more && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded(!expanded)}
+                  aria-expanded={expanded}
+                  className="inline-flex items-center gap-1 rounded text-xs font-semibold text-primary hover:text-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  {expanded ? 'Hide details' : 'Show details'}
+                  <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', expanded && 'rotate-180')} />
+                </button>
+              )}
+            </div>
+          )}
+          {expanded && item.more && <div className="mt-2">{item.more}</div>}
+        </div>
+      </div>
+    </li>
+  )
+}
+
+function ProtectionChecks({ report }: { report: ProtectionReport }) {
+  return (
+    <ul className="space-y-2 rounded-lg border border-line bg-canvas px-3 py-2.5">
+      {report.checks.map((c) => (
+        <li key={c.id} className="flex items-start gap-2 text-xs">
+          {c.state === 'ok' ? (
+            <CheckCircle2 className="mt-px h-3.5 w-3.5 flex-shrink-0 text-success" aria-label="OK" />
+          ) : c.state === 'missing' ? (
+            <XCircle className="mt-px h-3.5 w-3.5 flex-shrink-0 text-danger" aria-label="Missing" />
+          ) : (
+            <CircleHelp className="mt-px h-3.5 w-3.5 flex-shrink-0 text-muted" aria-label="Unknown" />
+          )}
+          <span>
+            <span className="font-medium text-ink">{c.label}</span>
+            <span className="block text-muted">{c.detail}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+const code = (text: string) => <code className="font-mono font-semibold text-ink">{text}</code>
+
+function collectAlerts({
+  protection,
+  project,
+  map,
+  accounts,
+  isAdmin,
+  busy,
+  authorize,
+}: {
+  protection: ProtectionReport | null
+  project: Project | null
+  map: ResourceMap | null | undefined
+  accounts: CloudAccount[]
+  isAdmin: boolean
+  busy: string | null
+  authorize: (a: CloudAccount) => void
+}): AlertItem[] {
+  const items: AlertItem[] = []
+
+  if (protection && protection.level !== 'ok') {
+    const warning = protection.level === 'warning'
+    const missing = protection.checks.filter((c) => c.state === 'missing').length
+    items.push({
+      id: 'protection',
+      level: warning ? 'attention' : 'info',
+      icon: warning ? ShieldAlert : ShieldCheck,
+      title: warning ? 'The manifests are not protected in GitHub' : "Couldn't check every GitHub protection",
+      detail: (
+        <>
+          TowerCrane applies what is merged on {code(protection.branch)}: GitHub decides who may change the manifests.
+          {warning && ` ${missing} of ${protection.checks.length} protections are missing.`}
+        </>
+      ),
+      more: <ProtectionChecks report={protection} />,
+    })
+  }
+
+  if (project) {
+    const byName = new Map(accounts.map((a) => [a.name, a]))
+    for (const name of project.requested_cloud_accounts) {
+      const account = byName.get(name)
+      if (account && project.cloud_account_ids.includes(account.id)) continue
+      items.push({
+        id: `cloud-${name}`,
+        level: 'attention',
+        icon: Cloud,
+        title: account ? <>Authorize the cloud account {code(name)}</> : <>Cloud account {code(name)} doesn't exist</>,
+        detail: account ? (
+          <>{project.manifest_file && code(project.manifest_file)} asks for it. Its Applications can't use it until an admin authorizes it.</>
+        ) : (
+          <>{project.manifest_file && code(project.manifest_file)} asks for it, but it isn't in TowerCrane yet.</>
+        ),
+        action: isAdmin ? (
+          account ? (
+            <Button size="sm" variant="attention" loading={busy === account.id} onClick={() => authorize(account)}>
+              <ShieldCheck className="h-4 w-4" /> Authorize
+            </Button>
+          ) : (
+            <Link to="/integrations?tab=cloud" className="text-xs font-semibold text-primary hover:text-primary-hover">
+              Create it in Integrations →
+            </Link>
+          )
+        ) : (
+          <span className="text-xs text-muted">An admin must {account ? 'authorize' : 'create'} it.</span>
+        ),
+      })
+    }
+
+    if (project.missing_sources.length > 0) {
+      items.push({
+        id: 'sources',
+        level: 'attention',
+        icon: GitBranch,
+        title: `${project.missing_sources.length} code ${project.missing_sources.length === 1 ? 'repository isn’t' : 'repositories aren’t'} connected`,
+        detail: (
+          <>
+            Listed in {project.manifest_file && code(project.manifest_file)}: {code(project.missing_sources.join(', '))}
+          </>
+        ),
+        action: isAdmin ? (
+          <Link to="/repositories?tab=available" className="text-xs font-semibold text-primary hover:text-primary-hover">
+            Connect them in Repositories →
+          </Link>
+        ) : (
+          <span className="text-xs text-muted">An admin must connect them.</span>
+        ),
+      })
+    }
+  }
+
+  const errors = map?.manifest_errors ?? []
+  if (errors.length > 0) {
+    items.push({
+      id: 'manifest-errors',
+      level: 'attention',
+      icon: FileWarning,
+      title: `${errors.length} invalid manifest${errors.length === 1 ? ' was' : 's were'} ignored`,
+      detail: 'Fix them with a pull request; until then their Applications are not managed.',
+      more: <MessageList messages={errors} />,
+    })
+  }
+
+  const warnings = map?.manifest_warnings ?? []
+  if (warnings.length > 0) {
+    items.push({
+      id: 'manifest-warnings',
+      level: 'info',
+      icon: Info,
+      title: `${warnings.length} manifest warning${warnings.length === 1 ? '' : 's'}`,
+      more: <MessageList messages={warnings} />,
+    })
+  }
+
+  return items
+}
+
+function MessageList({ messages }: { messages: string[] }) {
+  return (
+    <ul className="space-y-1.5 rounded-lg border border-line bg-canvas px-3 py-2.5 font-mono text-xs text-ink">
+      {messages.map((m, i) => (
+        <li key={i} className="break-words">
+          {m}
+        </li>
+      ))}
+    </ul>
+  )
+}

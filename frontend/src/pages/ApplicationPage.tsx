@@ -25,9 +25,10 @@ import { useAuth } from '../hooks/useAuth'
 import { operationAPI } from '../api/operations'
 import type { Operation } from '../store/operationStore'
 import { atLeast } from '../lib/roles'
+import { useTabParam } from '../hooks/useTabParam'
 import { operationStatus, syncStatus } from '../lib/status'
 
-type Tab = 'logs' | 'operations' | 'manifest'
+const TABS = ['logs', 'operations', 'manifest'] as const
 
 /**
  * One service (an Application in its group): what it relates to, the live
@@ -42,8 +43,7 @@ export function ApplicationPage() {
   // The whole repository's map: shared (cached) with the repository and group pages.
   const { map, error: mapError, refreshing, loading, reload: reloadMap } = useResourceMap(repo_id)
   const [ops, setOps] = useState<Operation[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [tab, setTab] = useState<Tab>('logs')
+  const [tab, setTab] = useTabParam(TABS, 'logs')
   // The operation shown in Logs; null = the latest one.
   const [logOp, setLogOp] = useState<string | null>(null)
 
@@ -92,7 +92,7 @@ export function ApplicationPage() {
 
   return (
     <Layout>
-      {(error || mapError) && <Alert className="mb-6">{error || mapError}</Alert>}
+      {mapError && <Alert className="mb-6">{mapError}</Alert>}
 
       {loading ? (
         <Spinner label="Loading Application..." />
@@ -111,6 +111,7 @@ export function ApplicationPage() {
                 : { to: `/projects/${repo_id}`, label: 'Project' }
             }
             mono
+            docTitle={app.name}
             title={
               <span className="inline-flex items-center gap-2">
                 {app.app}
@@ -147,7 +148,6 @@ export function ApplicationPage() {
             canApply={canApply}
             isAdmin={isAdmin}
             onChanged={(created) => (created ? started(created) : loadOps())}
-            onError={setError}
           />
 
           <Tabs
@@ -193,7 +193,6 @@ export function ApplicationPage() {
                 canApply={canApply}
                 isAdmin={isAdmin}
                 onStarted={started}
-                onError={setError}
               />
               {ops.length === 0 ? (
                 <EmptyState icon={History} title="No operations yet" description="Merged changes are planned automatically; you can also run a plan above." />

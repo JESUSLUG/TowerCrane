@@ -1,18 +1,31 @@
-import { useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Trash2 } from 'lucide-react'
 import { projectAPI, type Project, type ProjectRepository } from '../api/projects'
 import { apiError, integrationAPI, type CloudAccount } from '../api/admin'
 import { listConnectedRepositories } from '../pages/ProjectsPage'
-import { Card, CardBody, CardHeader, CardTitle } from './ui/Card'
+import { Dialog } from './ui/Dialog'
+import { useConfirm } from './ui/ConfirmDialog'
 import { Button } from './ui/Button'
 import { Alert } from './ui/Alert'
 import { Field, Input } from './ui/Field'
 import { ChipPicker } from './ChipPicker'
+import { toast } from '../lib/toast'
 
 /** Admins: rename a project, change its code repositories and cloud accounts, or delete it. */
-export function ProjectSettings({ project, onSaved, onClose }: { project: Project; onSaved: (p: Project) => void; onClose: () => void }) {
+export function ProjectSettings({
+  project,
+  open,
+  onSaved,
+  onClose,
+}: {
+  project: Project
+  open: boolean
+  onSaved: (p: Project) => void
+  onClose: () => void
+}) {
   const navigate = useNavigate()
+  const confirm = useConfirm()
   const [repos, setRepos] = useState<ProjectRepository[]>([])
   const [accounts, setAccounts] = useState<CloudAccount[]>([])
   const [name, setName] = useState(project.name)
@@ -23,7 +36,18 @@ export function ProjectSettings({ project, onSaved, onClose }: { project: Projec
   const managed = Boolean(project.manifest_file)
   const [error, setError] = useState<string | null>(null)
 
+  // Each time it opens, start from the saved project (not a half-edited form).
   useEffect(() => {
+    if (!open) return
+    setName(project.name)
+    setSources(project.source_repositories.map((r) => r.id))
+    setCloud(project.cloud_account_ids)
+    setManifestsDir(project.manifests_dir || '/')
+    setError(null)
+  }, [open, project])
+
+  useEffect(() => {
+    if (!open) return
     listConnectedRepositories()
       .then(setRepos)
       .catch(() => undefined)
@@ -31,9 +55,10 @@ export function ProjectSettings({ project, onSaved, onClose }: { project: Projec
       .cloudAccounts()
       .then(setAccounts)
       .catch(() => undefined)
-  }, [])
+  }, [open])
 
-  const save = async () => {
+  const save = async (e?: FormEvent) => {
+    e?.preventDefault()
     setSaving(true)
     setError(null)
     try {
@@ -45,6 +70,7 @@ export function ProjectSettings({ project, onSaved, onClose }: { project: Projec
             : { name, source_repository_ids: sources, cloud_account_ids: cloud, manifests_dir: manifestsDir },
         ),
       )
+      toast.success('Project settings saved')
     } catch (err) {
       setError(apiError(err, 'Failed to save the project'))
     } finally {
@@ -53,30 +79,57 @@ export function ProjectSettings({ project, onSaved, onClose }: { project: Projec
   }
 
   const remove = async () => {
-    if (!confirm(`Delete project ${project.name}? Its repositories stay connected and nothing in the cloud is touched.`)) return
+    const ok = await confirm({
+      title: `Delete project ${project.name}?`,
+      description: 'TowerCrane forgets the project and its history. Its repositories stay connected and nothing in the cloud is touched.',
+      confirmLabel: 'Delete project',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await projectAPI.remove(project.id)
+      toast.success(`Project ${project.name} deleted`)
       navigate('/projects')
     } catch (err) {
-      setError(apiError(err, 'Failed to delete the project'))
+      toast.error(apiError(err, 'Failed to delete the project'))
     }
   }
 
   return (
-    <Card className="mb-6" highlight="primary">
-      <CardHeader>
-        <CardTitle
-          title="Project settings"
-          description={
-            <>
-              Manifests come from <code className="font-mono">{project.config_repository.full_name}</code>. Applications can only run code
-              from the repositories and use the cloud accounts chosen here.
-            </>
-          }
-        />
-      </CardHeader>
-      <CardBody className="space-y-5">
-        {error && <Alert>{error}</Alert>}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      dismissable={!saving}
+      size="lg"
+      title="Project settings"
+      description={
+        <>
+          Manifests come from <code className="font-mono">{project.config_repository.full_name}</code>. Applications can only run code from
+          the repositories and use the cloud accounts chosen here.
+        </>
+      }
+      footer={
+        <>
+          {managed ? (
+            <span className="mr-auto text-xs text-muted">To remove the project, delete {project.manifest_file}.</span>
+          ) : (
+            <Button variant="ghost" className="mr-auto text-danger hover:bg-danger-soft hover:text-danger" onClick={remove} disabled={saving}>
+              <Trash2 className="h-4 w-4" /> Delete project
+            </Button>
+          )}
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button type="submit" form="project-settings-form" variant="primary" loading={saving}>
+            Save changes
+          </Button>
+        </>
+      }
+    >
+      <form id="project-settings-form" onSubmit={save} className="space-y-5">
+        {error && (
+          <Alert onDismiss={() => setError(null)}>{error}</Alert>
+        )}
         {managed && (
           <Alert tone="info">
             Defined by <code className="font-mono">{project.manifest_file}</code>: its name, folder and code repositories change with a pull
@@ -86,7 +139,7 @@ export function ProjectSettings({ project, onSaved, onClose }: { project: Projec
         {!managed && (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <Field label="Name">
-              <Input value={name} onChange={(e) => setName(e.target.value)} />
+              <Input value={name} onChange={(e) => setName(e.target.value)} required data-autofocus />
             </Field>
             <Field label="Manifests folder" hint="/ = the whole repository is configuration">
               <Input mono value={manifestsDir} onChange={(e) => setManifestsDir(e.target.value)} />
@@ -113,24 +166,7 @@ export function ProjectSettings({ project, onSaved, onClose }: { project: Projec
             empty="Add cloud accounts in Integrations"
           />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {managed ? (
-            <span className="text-xs text-muted">To remove the project, delete {project.manifest_file}.</span>
-          ) : (
-            <Button variant="ghost" className="text-danger hover:bg-danger-soft hover:text-danger" onClick={remove}>
-              <Trash2 className="h-4 w-4" /> Delete project
-            </Button>
-          )}
-          <div className="flex gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              Close
-            </Button>
-            <Button variant="primary" onClick={save} loading={saving}>
-              Save
-            </Button>
-          </div>
-        </div>
-      </CardBody>
-    </Card>
+      </form>
+    </Dialog>
   )
 }

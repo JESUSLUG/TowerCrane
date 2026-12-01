@@ -1,5 +1,9 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
+import { useTabParam } from '../hooks/useTabParam'
+import { Dialog } from '../components/ui/Dialog'
+import { useConfirm } from '../components/ui/ConfirmDialog'
+import { toast } from '../lib/toast'
 import { Building2, Cloud, ExternalLink, Plus, RefreshCw, ShieldCheck, Trash2, User as UserIcon } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
@@ -23,12 +27,11 @@ import {
   type NewCloudAccount,
 } from '../api/admin'
 
-type Tab = 'github' | 'cloud'
+const TABS = ['github', 'cloud'] as const
 
 export function IntegrationsPage() {
   const { user } = useAuth()
-  const [params, setParams] = useSearchParams()
-  const tab: Tab = params.get('tab') === 'cloud' ? 'cloud' : 'github'
+  const [tab, setTab] = useTabParam(TABS, 'github')
 
   if (user && !atLeast(user.role, 'admin')) {
     return <Navigate to="/dashboard" replace />
@@ -42,7 +45,7 @@ export function IntegrationsPage() {
         className="mb-6"
         aria-label="Integrations"
         value={tab}
-        onChange={(key) => setParams({ tab: key })}
+        onChange={setTab}
         items={[
           { key: 'github', label: 'GitHub', icon: GithubIcon },
           { key: 'cloud', label: 'Cloud providers', icon: Cloud },
@@ -59,6 +62,7 @@ export function IntegrationsPage() {
 function GitHubTab() {
   const [data, setData] = useState<GitHubIntegration | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const confirm = useConfirm()
 
   const load = useCallback(() => {
     integrationAPI
@@ -69,26 +73,34 @@ function GitHubTab() {
   useEffect(load, [load])
 
   const [registering, setRegistering] = useState<number | null>(null)
-  const register = async (id: number) => {
+  const register = async (id: number, login: string) => {
     setRegistering(id)
-    setError(null)
     try {
       await integrationAPI.addInstallation(id)
       load()
+      toast.success(`${login} connected`)
     } catch (err) {
-      setError(apiError(err, 'Failed to connect the installation'))
+      toast.error(apiError(err, 'Failed to connect the installation'))
     } finally {
       setRegistering(null)
     }
   }
 
-  const remove = async (id: number) => {
-    setError(null)
+  const remove = async (id: number, login: string) => {
+    const ok = await confirm({
+      title: `Disconnect ${login}?`,
+      description:
+        'TowerCrane stops reading its repositories and its members can no longer sign in through it. The GitHub App stays installed on GitHub; uninstall it there if you also want that.',
+      confirmLabel: 'Disconnect',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
       await integrationAPI.removeInstallation(id)
       load()
+      toast.success(`${login} disconnected`)
     } catch (err) {
-      setError(apiError(err, 'Failed to remove the installation'))
+      toast.error(apiError(err, 'Failed to remove the installation'))
     }
   }
 
@@ -96,7 +108,6 @@ function GitHubTab() {
 
   return (
     <div className="space-y-6">
-      {error && <Alert>{error}</Alert>}
 
       {!data.app_configured ? (
         <Alert tone="attention">
@@ -149,7 +160,7 @@ function GitHubTab() {
                           ({inst.account_type}, {inst.repository_selection === 'all' ? 'all repositories' : 'selected repositories'})
                         </span>
                       </span>
-                      <Button size="sm" loading={registering === inst.installation_id} onClick={() => register(inst.installation_id)}>
+                      <Button size="sm" loading={registering === inst.installation_id} onClick={() => register(inst.installation_id, inst.account_login)}>
                         Connect
                       </Button>
                     </li>
@@ -198,7 +209,7 @@ function GitHubTab() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => remove(inst.installation_id)}
+                        onClick={() => remove(inst.installation_id, inst.account_login)}
                         aria-label={`Disconnect ${inst.account_login}`}
                         title="Disconnect"
                       >
@@ -274,6 +285,8 @@ function CloudTab() {
   const [showForm, setShowForm] = useState(false)
   const [saving, setSaving] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  const [formError, setFormError] = useState<string | null>(null)
+  const confirm = useConfirm()
 
   const load = useCallback(() => {
     integrationAPI
@@ -289,14 +302,16 @@ function CloudTab() {
   const create = async (e: FormEvent) => {
     e.preventDefault()
     setSaving(true)
-    setError(null)
+    setFormError(null)
     try {
-      await integrationAPI.createCloudAccount(form)
+      const created = await integrationAPI.createCloudAccount(form)
       setForm(emptyAccount)
       setShowForm(false)
       load()
+      if (created?.verify_error) toast.error(`Saved ${form.name}, but verification failed: ${created.verify_error}`)
+      else toast.success(`Cloud account ${form.name} added`)
     } catch (err) {
-      setError(apiError(err, 'Failed to save the cloud account'))
+      setFormError(apiError(err, 'Failed to save the cloud account'))
     } finally {
       setSaving(false)
     }
@@ -307,20 +322,33 @@ function CloudTab() {
     try {
       const updated = await integrationAPI.verifyCloudAccount(id)
       setAccounts((list) => list?.map((a) => (a.id === id ? updated : a)) ?? null)
+      if (updated.verified_at && !updated.verify_error) toast.success(`${updated.name} verified`)
+      else toast.error(`${updated.name} could not be verified${updated.verify_error ? `: ${updated.verify_error}` : ''}`)
     } catch (err) {
-      setError(apiError(err, 'Failed to verify the account'))
+      toast.error(apiError(err, 'Failed to verify the account'))
     } finally {
       setBusy(null)
     }
   }
 
-  const remove = async (id: string) => {
+  const remove = async (account: CloudAccount) => {
+    const ok = await confirm({
+      title: `Delete cloud account ${account.name}?`,
+      description:
+        'Its keys are erased from TowerCrane and Applications that use it can no longer plan or apply. Nothing in AWS is deleted.',
+      confirmLabel: 'Delete account',
+      tone: 'danger',
+      typeToConfirm: account.name,
+    })
+    if (!ok) return
+    const id = account.id
     setBusy(id)
     try {
       await integrationAPI.deleteCloudAccount(id)
       setAccounts((list) => list?.filter((a) => a.id !== id) ?? null)
+      toast.success(`Cloud account ${account.name} deleted`)
     } catch (err) {
-      setError(apiError(err, 'Failed to delete the account'))
+      toast.error(apiError(err, 'Failed to delete the account'))
     } finally {
       setBusy(null)
     }
@@ -329,6 +357,49 @@ function CloudTab() {
   return (
     <div className="space-y-6">
       {error && <Alert>{error}</Alert>}
+      <Dialog
+        open={showForm}
+        onClose={() => setShowForm(false)}
+        dismissable={!saving}
+        title="Add AWS account"
+        description="TowerCrane verifies the keys when you save. They are encrypted at rest."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowForm(false)} disabled={saving}>
+              Cancel
+            </Button>
+            <Button type="submit" form="cloud-account-form" loading={saving}>
+              Save and verify
+            </Button>
+          </>
+        }
+      >
+        <form id="cloud-account-form" onSubmit={create} className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {formError && (
+            <Alert className="md:col-span-2" onDismiss={() => setFormError(null)}>
+              {formError}
+            </Alert>
+          )}
+          <Field label="Name">
+            <Input value={form.name} onChange={set('name')} placeholder="floci-dev" required data-autofocus />
+          </Field>
+          <Field label="AWS account ID" hint="12 digits. Floci uses 000000000000.">
+            <Input mono value={form.aws_account_id} onChange={set('aws_account_id')} pattern="\d{12}" inputMode="numeric" required />
+          </Field>
+          <Field label="Access key ID">
+            <Input mono value={form.access_key_id} onChange={set('access_key_id')} required autoComplete="off" />
+          </Field>
+          <Field label="Secret access key">
+            <Input mono type="password" value={form.secret_access_key} onChange={set('secret_access_key')} required autoComplete="new-password" />
+          </Field>
+          <Field label="Region">
+            <Input mono value={form.region} onChange={set('region')} required />
+          </Field>
+          <Field label="Endpoint URL (optional)" hint="For Floci: http://localhost:4566. Leave empty for real AWS.">
+            <Input mono value={form.endpoint_url} onChange={set('endpoint_url')} />
+          </Field>
+        </form>
+      </Dialog>
 
       <Card>
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -336,52 +407,17 @@ function CloudTab() {
             title="AWS accounts"
             description="Access keys are encrypted at rest and only injected into tofu for repositories that use the account. IAM role support is coming later."
           />
-          {!showForm && (
-            <Button onClick={() => setShowForm(true)} className="flex-shrink-0">
-              <Plus className="h-4 w-4" /> Add AWS account
-            </Button>
-          )}
+          <Button
+            onClick={() => {
+              setForm(emptyAccount)
+              setFormError(null)
+              setShowForm(true)
+            }}
+            className="flex-shrink-0"
+          >
+            <Plus className="h-4 w-4" /> Add AWS account
+          </Button>
         </CardHeader>
-
-        {showForm && (
-          <CardBody className="border-b border-line bg-canvas">
-            <form onSubmit={create} className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Field label="Name">
-                <Input value={form.name} onChange={set('name')} placeholder="floci-dev" required />
-              </Field>
-              <Field label="AWS account ID" hint="12 digits. Floci uses 000000000000.">
-                <Input mono value={form.aws_account_id} onChange={set('aws_account_id')} pattern="\d{12}" required />
-              </Field>
-              <Field label="Access key ID">
-                <Input mono value={form.access_key_id} onChange={set('access_key_id')} required autoComplete="off" />
-              </Field>
-              <Field label="Secret access key">
-                <Input
-                  mono
-                  type="password"
-                  value={form.secret_access_key}
-                  onChange={set('secret_access_key')}
-                  required
-                  autoComplete="new-password"
-                />
-              </Field>
-              <Field label="Region">
-                <Input mono value={form.region} onChange={set('region')} required />
-              </Field>
-              <Field label="Endpoint URL (optional)" hint="For Floci: http://localhost:4566. Leave empty for real AWS.">
-                <Input mono value={form.endpoint_url} onChange={set('endpoint_url')} />
-              </Field>
-              <div className="flex gap-2 md:col-span-2">
-                <Button type="submit" loading={saving}>
-                  Save and verify
-                </Button>
-                <Button variant="ghost" onClick={() => setShowForm(false)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          </CardBody>
-        )}
 
         <CardBody>
           {accounts === null ? (
@@ -407,7 +443,7 @@ function CloudTab() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => remove(a.id)}
+                      onClick={() => remove(a)}
                       disabled={busy === a.id}
                       aria-label={`Delete ${a.name}`}
                       title="Delete"

@@ -1,6 +1,7 @@
 import { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
+import { useDocumentTitle } from '../../hooks/useDocumentTitle'
 
 interface PageHeaderProps {
   title: ReactNode
@@ -10,10 +11,13 @@ interface PageHeaderProps {
   actions?: ReactNode
   back?: { to: string; label: string }
   mono?: boolean
+  /** Browser tab title when `title` isn't plain text. */
+  docTitle?: string
 }
 
 /** The top of every page: optional back link, title, description and actions. */
-export function PageHeader({ title, description, meta, actions, back, mono }: PageHeaderProps) {
+export function PageHeader({ title, description, meta, actions, back, mono, docTitle }: PageHeaderProps) {
+  useDocumentTitle(docTitle ?? (typeof title === 'string' ? title : undefined))
   return (
     <div className="mb-6">
       {back && (

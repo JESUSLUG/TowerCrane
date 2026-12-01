@@ -12,6 +12,8 @@ import { StatusBadge } from './ui/StatusBadge'
 import { MetaLine } from './ui/MetaLine'
 import { InstanceName } from './InstanceName'
 import { OperationLog } from './OperationLog'
+import { useConfirm } from './ui/ConfirmDialog'
+import { toast } from '../lib/toast'
 
 const runStatus: Record<JobRun['status'], StatusInfo> = {
   running: { state: 'progress', label: 'Running' },
@@ -47,6 +49,7 @@ export function JobsPanel({ repoId, group, canRun }: { repoId: string; group: st
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [openLog, setOpenLog] = useState<string | null>(null)
+  const confirm = useConfirm()
 
   const load = useCallback(() => {
     jobAPI
@@ -68,15 +71,30 @@ export function JobsPanel({ repoId, group, canRun }: { repoId: string; group: st
   if (!jobs || (jobs.length === 0 && !error)) return null
 
   const run = async (job: Job, action: 'apply' | 'destroy') => {
-    if (action === 'destroy' && !confirm(`Destroy every resource of ${job.application} now?`)) return
+    if (
+      action === 'destroy' &&
+      !(await confirm({
+        title: `Destroy job ${job.name} now?`,
+        description: (
+          <>
+            Every resource of <InstanceName name={job.application} className="font-mono font-semibold text-ink" /> is deleted now,
+            before its scheduled time. It comes back on the next apply.
+          </>
+        ),
+        confirmLabel: 'Destroy now',
+        tone: 'danger',
+      }))
+    ) {
+      return
+    }
     setBusy(job.name + action)
-    setError(null)
     try {
       const r = await jobAPI.run(repoId, job.name, action)
       setOpenLog(r.id)
       load()
+      toast.success(action === 'apply' ? `Job ${job.name} started` : `Destroying job ${job.name}`)
     } catch (err) {
-      setError(apiError(err, `Failed to ${action}`))
+      toast.error(apiError(err, `Failed to ${action} job ${job.name}`))
     } finally {
       setBusy(null)
     }

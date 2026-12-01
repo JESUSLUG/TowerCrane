@@ -52,6 +52,11 @@ body {
   @apply bg-canvas text-ink;
 }
 
+/* No page scrolling behind an open dialog. */
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+
 ::selection {
   @apply bg-primary/20 text-ink;
 }
