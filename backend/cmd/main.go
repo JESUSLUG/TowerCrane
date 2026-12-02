@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -151,9 +152,20 @@ func main() {
 		port = "8080"
 	}
 
-	log.Printf("🚀 TowerCrane backend running on port %s", port)
+	// TOWERCRANE_BIND_ADDR: the interface to listen on (all by default, as a
+	// container needs to publish its port). Outside a container with the
+	// docker runner, use 127.0.0.1: sandbox containers reach the host's
+	// interfaces, and should not reach TowerCrane's API.
+	bind := strings.TrimSpace(os.Getenv("TOWERCRANE_BIND_ADDR"))
+	if bind == "" && strings.EqualFold(os.Getenv("TOWERCRANE_RUNNER"), "docker") {
+		if _, err := os.Stat("/.dockerenv"); err != nil {
+			log.Printf("WARNING listening on every interface with the docker runner: sandbox containers can reach this API; set TOWERCRANE_BIND_ADDR=127.0.0.1")
+		}
+	}
+
+	log.Printf("🚀 TowerCrane backend running on %s:%s", firstNonEmpty(bind, "*"), port)
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              net.JoinHostPort(bind, port),
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
@@ -217,4 +229,13 @@ func corsMiddleware() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }

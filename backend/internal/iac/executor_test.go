@@ -2,36 +2,132 @@ package iac
 
 import (
 	"bytes"
-	"os/exec"
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestRunCopiesOutputToLiveLog(t *testing.T) {
-	var live, out, errBuf bytes.Buffer
-	e := NewExecutor(ExecutorConfig{Log: &live})
-	cmd := exec.Command("sh", "-c", "echo to-stdout; echo to-stderr >&2")
-	if err := e.run(cmd, &out, &errBuf); err != nil {
+func TestLocalRunCopiesOutput(t *testing.T) {
+	s := &localSession{}
+	var out, errBuf bytes.Buffer
+	err := s.Run(context.Background(), Command{Binary: "sh", Args: []string{"-c", "echo to-stdout; echo to-stderr >&2"}}, &out, &errBuf)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != "to-stdout\n" || errBuf.String() != "to-stderr\n" {
 		t.Fatalf("buffers: %q %q", out.String(), errBuf.String())
 	}
-	got := live.String()
-	for _, want := range []string{"$ sh -c", "to-stdout", "to-stderr"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("live log misses %q:\n%s", want, got)
+}
+
+func TestLocalRunNeverInheritsTheServerEnvironment(t *testing.T) {
+	t.Setenv("TOWERCRANE_TEST_SECRET", "leaked")
+	s := &localSession{base: []string{"PATH=" + os.Getenv("PATH")}}
+	var out bytes.Buffer
+	err := s.Run(context.Background(), Command{Binary: "sh", Args: []string{"-c", "echo \"[$TOWERCRANE_TEST_SECRET][$OP]\""}, Env: []string{"OP=yes"}}, &out, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "[][yes]" {
+		t.Fatalf("got %q: the server environment leaked or the operation's is missing", got)
+	}
+}
+
+func TestLocalRunExitError(t *testing.T) {
+	s := &localSession{}
+	err := s.Run(context.Background(), Command{Binary: "sh", Args: []string{"-c", "exit 3"}}, nil, nil)
+	if code, ok := exitCode(err); !ok || code != 3 {
+		t.Fatalf("err = %v, want exit status 3", err)
+	}
+}
+
+// fakeTofu installs a "tofu" that records its calls, writes -out files and
+// exits 2 on plan (changes), like the real one with -detailed-exitcode.
+func fakeTofu(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+echo "tofu $*"
+case "$1" in
+  plan)
+    for a in "$@"; do case "$a" in -out=*) echo saved > "${a#-out=}";; esac; done
+    echo "  # aws_s3_bucket.b will be created"
+    exit 2;;
+esac
+`
+	bin := filepath.Join(dir, "tofu")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOWERCRANE_TOFU_BIN", bin)
+	return dir
+}
+
+func TestPlanThroughTheRunner(t *testing.T) {
+	fakeTofu(t)
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "env"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planFile := filepath.Join(t.TempDir(), "op.tfplan")
+	var live bytes.Buffer
+	e := NewExecutor(ExecutorConfig{
+		RepoPath: repo, WorkingDir: "env", PlanFile: planFile, Log: &live,
+		Runner: &LocalRunner{BaseEnv: func() []string { return []string{"PATH=" + os.Getenv("PATH")} }},
+	})
+	defer e.Close()
+
+	res, err := e.Plan()
+	if err != nil || res.HasError {
+		t.Fatalf("plan: %v %+v", err, res)
+	}
+	if !res.HasChanges || len(res.Changes) == 0 {
+		t.Fatalf("exit status 2 must mean changes: %+v", res)
+	}
+	if data, _ := os.ReadFile(planFile); strings.TrimSpace(string(data)) != "saved" {
+		t.Fatalf("the plan was not saved to %s", planFile)
+	}
+	for _, want := range []string{"$ tofu init", "$ tofu plan", "will be created"} {
+		if !strings.Contains(live.String(), want) {
+			t.Errorf("live log misses %q:\n%s", want, live.String())
 		}
 	}
 }
 
-func TestRunWithoutLiveLog(t *testing.T) {
-	var out bytes.Buffer
-	e := NewExecutor(ExecutorConfig{})
-	if err := e.run(exec.Command("sh", "-c", "echo hi; echo x >&2"), &out, nil); err != nil {
+func TestPlanMissingWorkingDir(t *testing.T) {
+	e := NewExecutor(ExecutorConfig{RepoPath: t.TempDir(), WorkingDir: "nope"})
+	if _, err := e.Plan(); err == nil {
+		t.Fatal("want an error for a missing working directory")
+	}
+}
+
+func TestRunnerFromEnv(t *testing.T) {
+	t.Setenv("TOWERCRANE_RUNNER", "")
+	if r, err := NewRunnerFromEnv(nil, "test"); err != nil || r.Name() != "local" {
+		t.Fatalf("default: %v %v", r, err)
+	}
+	t.Setenv("TOWERCRANE_RUNNER", "ssh")
+	if _, err := NewRunnerFromEnv(nil, "test"); err == nil {
+		t.Fatal("an unknown runner must be refused")
+	}
+}
+
+func TestDockerConfigFromEnv(t *testing.T) {
+	t.Setenv("TOWERCRANE_RUNNER_MEMORY", "1g")
+	t.Setenv("TOWERCRANE_RUNNER_CPUS", "1.5")
+	cfg, err := DockerConfigFromEnv()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "hi\n" {
-		t.Fatalf("got %q", out.String())
+	if cfg.Memory != 1<<30 || cfg.CPUs != 1.5 || cfg.Image == "" || cfg.Network == "" {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if _, _, err := parseUser("0:0"); err == nil {
+		t.Fatal("root must be refused")
+	}
+	t.Setenv("TOWERCRANE_RUNNER_CPUS", "-1")
+	if _, err := DockerConfigFromEnv(); err == nil {
+		t.Fatal("negative CPUs must be refused")
 	}
 }
