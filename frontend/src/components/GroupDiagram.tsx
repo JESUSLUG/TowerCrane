@@ -1,3 +1,6 @@
+// Switched off for now (kind: Diagram is too early to be useful; see
+// manifest.DiagramsEnabled in the backend). Kept to bring it back: render it
+// on GroupPage again with the group's diagram spec.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import dagre from '@dagrejs/dagre'

@@ -109,7 +109,7 @@ export function ProjectAlerts({
   const BellIcon = items.length > 0 ? BellDot : Bell
   const label =
     needsAttention > 0
-      ? `${needsAttention} alert${needsAttention === 1 ? '' : 's'} need attention`
+      ? `${needsAttention} alert${needsAttention === 1 ? ' needs' : 's need'} attention`
       : items.length > 0
         ? `${items.length} notice${items.length === 1 ? '' : 's'}`
         : 'No alerts'

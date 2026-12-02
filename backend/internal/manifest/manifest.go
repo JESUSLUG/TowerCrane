@@ -497,6 +497,12 @@ func isTowerCraneYAML(content []byte) bool {
 	return head.APIVersion == APIVersion
 }
 
+// DiagramsEnabled switches kind: Diagram on. It is off for now: the
+// feature is too early to be useful. Diagram manifests are still recognized
+// and simply ignored (no error, no warning), so repositories that have them
+// keep working; set it to true to bring diagrams back.
+var DiagramsEnabled = false
+
 // Diagram describes how TowerCrane draws a group's Applications.
 //
 //	apiVersion: towercrane.io/v1alpha1
@@ -964,6 +970,9 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 			continue
 		}
 		if kindOf([]byte(files[p])) == KindDiagram {
+			if !DiagramsEnabled {
+				continue // switched off: ignored, see DiagramsEnabled
+			}
 			d, err := ParseDiagram(p, []byte(files[p]))
 			if err != nil {
 				res.Errors = append(res.Errors, err)

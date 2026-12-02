@@ -1,5 +1,5 @@
 import { Link, useParams } from 'react-router-dom'
-import { Cloud, FileCode2, Layers, Workflow } from 'lucide-react'
+import { Boxes, Cloud, FileCode2, Layers } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
 import { Alert } from '../components/ui/Alert'
@@ -17,7 +17,7 @@ import { RolloutPanel } from '../components/RolloutPanel'
 import { useAuth } from '../hooks/useAuth'
 import { atLeast } from '../lib/roles'
 import { cloudAccountStatus } from '../components/GroupCloud'
-import { GroupDiagram } from '../components/GroupDiagram'
+import { ApplicationGrid } from './ApplicationsPage'
 import { JobsPanel } from '../components/JobsPanel'
 import { GroupAccountActions, OverrideSummary } from '../components/GroupAccountOverride'
 
@@ -31,7 +31,6 @@ export function GroupPage() {
 
   const group = map?.groups?.find((g) => g.name === group_name)
   const apps = (map?.applications ?? []).filter((a) => a.group === group_name)
-  const diagram = map?.diagrams?.find((d) => d.group === group_name)
   const nextGroups = (map?.groups ?? []).filter((g) => g.after.includes(group_name)).map((g) => g.name)
   const groupLink = (name: string) => (
     <Link
@@ -77,18 +76,15 @@ export function GroupPage() {
             actions={<RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />}
           />
 
-          {/* First thing in a group: its diagram, alive with the latest rollout. */}
-          <section aria-labelledby="diagram-heading" className="mb-6 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="diagram-heading" className="flex items-center gap-2 text-base font-semibold text-ink">
-                <Workflow className="h-4 w-4 text-primary" aria-hidden="true" /> Diagram
-              </h2>
-              <MetaLine items={[diagram ? diagram.file : 'default layout (add a kind: Diagram manifest to style it)']} />
-            </div>
+          {/* First thing in a group: its Applications. (The kind: Diagram view is switched off for now.) */}
+          <section aria-labelledby="apps-heading" className="mb-6 space-y-3">
+            <h2 id="apps-heading" className="flex items-center gap-2 text-base font-semibold text-ink">
+              <Boxes className="h-4 w-4 text-primary" aria-hidden="true" /> Applications
+            </h2>
             {apps.length === 0 ? (
-              <EmptyState icon={Workflow} title="No Applications in this group" description={`Add "groups: [${group.name}]" to an Application manifest.`} />
+              <EmptyState icon={Boxes} title="No Applications in this group" description={`Add "groups: [${group.name}]" to an Application manifest.`} />
             ) : (
-              <GroupDiagram repoId={repo_id} apps={apps} spec={diagram?.spec ?? null} />
+              <ApplicationGrid repoId={repo_id} apps={apps} />
             )}
           </section>
 

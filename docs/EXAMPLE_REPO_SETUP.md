@@ -22,7 +22,7 @@ us-east-1/
   sandbox-us-east-1/*.yaml                ecr, secrets, servicio-1
   prod-us-east-1/*.yaml                   ecr, secrets, servicio-1, lambda-job
   jobs/lambda-job.yaml
-  diagrams/                               how each group is drawn
+  diagrams/                               how each group is drawn (ignored: diagrams are switched off)
 ```
 
 What it shows:
