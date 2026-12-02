@@ -36,7 +36,9 @@ export function DashboardPage() {
   return (
     <Layout>
       <PageHeader
-        title={`Welcome back, ${user?.name || user?.github_login || ''}`}
+        // Accounts without a name or GitHub login (email sign-in) are greeted by their email's name.
+        title={`Welcome back, ${user?.name || user?.github_login || user?.email?.split('@')[0] || 'there'}`}
+        docTitle="Dashboard"
         description="Manage your infrastructure with GitOps"
       />
 

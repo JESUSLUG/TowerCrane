@@ -3,3 +3,6 @@ node_modules/
 dist/
 .DS_Store
 *.log
+e2e/.auth/
+test-results/
+playwright-report/
