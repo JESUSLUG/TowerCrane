@@ -374,7 +374,24 @@ spec:
     - {from: vpc, to: svc, label: subnets}
 `
 
+// Diagrams are switched off: their manifests are ignored without errors.
+func TestDiagramsDisabled(t *testing.T) {
+	files := map[string]string{
+		".towercrane/groups/sandbox.yaml":   groupYAML("sandbox", "floci"),
+		".towercrane/vpc.yaml":              appYAML("vpc", "vpc", "sandbox"),
+		".towercrane/diagrams/sandbox.yaml": diagramYAML,
+		".towercrane/diagrams/broken.yaml":  "apiVersion: towercrane.io/v1alpha1\nkind: Diagram\nspec: {nope: 1}\n",
+	}
+	res := Load(files)
+	if len(res.Errors) != 0 || len(res.Warnings) != 0 || len(res.Diagrams) != 0 || len(res.Apps) != 1 {
+		t.Fatalf("diagrams off: want them ignored, got errors=%v warnings=%v diagrams=%d apps=%d",
+			res.Errors, res.Warnings, len(res.Diagrams), len(res.Apps))
+	}
+}
+
 func TestDiagram(t *testing.T) {
+	DiagramsEnabled = true
+	t.Cleanup(func() { DiagramsEnabled = false })
 	files := map[string]string{
 		".towercrane/groups/sandbox.yaml":   groupYAML("sandbox", "floci"),
 		".towercrane/vpc.yaml":              appYAML("vpc", "vpc", "sandbox"),

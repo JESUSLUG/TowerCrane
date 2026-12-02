@@ -291,9 +291,15 @@ its `after`. If one of them fails or is rejected, the later group is skipped.
 **Groups are policy.** Changing a group (e.g. its cloud account) changes where every one of its
 Applications is applied: protect `.towercrane/groups/` like the rest of `.towercrane/`.
 
-## Diagrams
+## Diagrams (switched off)
 
-The first thing a group's page shows is its **diagram**, drawn from TowerCrane's own data (not by
+> **Switched off for now.** `kind: Diagram` was too early to be useful, so TowerCrane ignores Diagram
+> manifests (no error, no warning: repositories that have them keep working) and a group's page shows
+> its Applications as cards instead. The code is kept; it comes back by setting
+> `manifest.DiagramsEnabled = true` in the backend and rendering `GroupDiagram` on the group page.
+> What follows describes how it worked.
+
+The first thing a group's page showed was its **diagram**, drawn from TowerCrane's own data (not by
 parsing the Terraform code): the group's Applications, their `dependsOn` as solid arrows (the real
 apply order) and, live, the latest rollout. A running Application shows a spinning clock, and one
 waiting for a "yes" shows a speech bubble. Clicking an Application opens its page.

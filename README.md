@@ -74,7 +74,7 @@ These are the pieces that exist today. Most of them have only been tried in smal
 - Live logs, operation history and plan summaries with a colored diff.
 
 ### Web interface
-- **Group diagrams** with the live rollout state (running, waiting for a "yes", failed), styled with `kind: Diagram` manifests (still an early experiment).
+- **Group pages** with their Applications, rollout, cloud account and promotion order. (`kind: Diagram` group diagrams are switched off for now: Diagram manifests are ignored.)
 - **Application pages** with logs, operations and manifest tabs.
 - **Resource map** of the Terraform code.
 - **Team** page with roles, **Integrations** (GitHub App, cloud providers) and first-run **setup**.
@@ -172,7 +172,7 @@ backend/            Go + Gin API
   internal/git      clones, workspaces and diffs
   internal/cloud    cloud account credentials (AWS, Floci)
   internal/secrets  encryption at rest
-frontend/           React + TypeScript + Tailwind (Vite), React Flow diagrams
+frontend/           React + TypeScript + Tailwind (Vite), React Flow resource map
 docs/               policy reference and setup guides
 ```
 
