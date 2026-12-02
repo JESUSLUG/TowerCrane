@@ -8,11 +8,13 @@
 #   docker build -f runner.Dockerfile -t towercrane-runner:latest .
 #   (docker compose builds it as the "runner" service.)
 
-ARG TOFU_VERSION=1.9.1
+ARG TOFU_VERSION=1.13.9
 ARG TERRAGRUNT_VERSION=v1.2.1
 
-# OpenTofu binary from the official image.
-FROM ghcr.io/opentofu/opentofu:${TOFU_VERSION} AS tofu
+# OpenTofu binary from the official "minimal" image: since 1.10 the regular
+# image refuses to be a base for other images. Keep this version in line
+# with what the repositories need (e.g. S3 use_lockfile needs >= 1.10).
+FROM ghcr.io/opentofu/opentofu:${TOFU_VERSION}-minimal AS tofu
 
 # Terragrunt, verified against the release checksums.
 FROM alpine:3.20 AS terragrunt

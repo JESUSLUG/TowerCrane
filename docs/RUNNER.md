@@ -38,8 +38,19 @@ What it is denied:
 - **Exhausting the machine**: memory, CPU and process limits, and `TOWERCRANE_RUN_TIMEOUT` per command
   (2h by default). A command that times out ends the whole sandbox.
 
-Containers carry the label `towercrane.runner=1`. If TowerCrane stops mid-operation, the next start
-removes the ones left behind.
+Containers carry the labels `towercrane.runner=1` and `towercrane.instance=<id>`, a random ID each
+TowerCrane keeps in its database. If TowerCrane stops mid-operation, the next start removes the
+sandboxes *its own instance* left behind; another TowerCrane on the same Docker host (staging next to
+production) is never touched.
+
+**Local state.** A project on local state (`backend "local"`, as in the example repository) keeps
+`terraform.tfstate` in its working directory. After every apply or destroy, even a failed one, the
+sandbox sends back `terraform.tfstate`, its backup, `terraform.tfstate.d/` and `.terraform.lock.hcl` to
+the server's clone, which keeps them between operations. Only regular files inside the working
+directory are accepted. A remote backend (S3...) needs none of this and is the recommended setup.
+
+**When a command is killed**, the error says why: `out of memory: the sandbox is limited to 2GiB
+(TOWERCRANE_RUNNER_MEMORY)` or `the sandbox container was removed while the command ran`.
 
 The live log of an operation starts with `Running in an isolated docker sandbox`.
 
@@ -68,6 +79,7 @@ could still ask Docker for a privileged container. For a host where that matters
 | `TOWERCRANE_RUNNER_PIDS` | `1024` | Processes and threads per operation |
 | `TOWERCRANE_RUNNER_TMP_SIZE` | `512m` | Size of `/tmp` |
 | `TOWERCRANE_RUN_TIMEOUT` | `2h` | Per command, both runners |
+| `TOWERCRANE_BIND_ADDR` | all interfaces | Where the API listens. Outside a container with the docker runner, set `127.0.0.1`: sandboxes can reach the host's interfaces (the server warns at startup) |
 
 When the runner is misconfigured (Docker unreachable, image or network missing), the server logs a
 warning at startup and every operation fails with the same clear message until it is fixed. An unknown
@@ -75,8 +87,12 @@ warning at startup and every operation fails with the same clear message until i
 
 ### Engines and versions
 
-The engine versions are the runner image's: `TOFU_VERSION` and `TERRAGRUNT_VERSION` build arguments of
-`backend/runner.Dockerfile`. Terraform (BUSL) isn't included; add its binary to the image to use
+The engine versions are the runner image's: `TOFU_VERSION` (1.13.9) and `TERRAGRUNT_VERSION` (v1.2.1)
+build arguments of `backend/runner.Dockerfile`. Keep them at least as new as your code needs: with an
+older OpenTofu, `init` fails on newer arguments (S3 `use_lockfile`, for example, needs 1.10). Declaring
+`required_version` in your code turns a mismatch into a clear message. The local runner uses whatever
+the machine has installed, so moving from `local` to `docker` can change the version your code runs
+with: compare `tofu version` on both. Terraform (BUSL) isn't included; add its binary to the image to use
 `spec.source.engine: terraform`.
 
 Every sandbox starts empty, so `init` downloads the providers on every operation (a few seconds each,

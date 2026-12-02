@@ -28,6 +28,7 @@ func dockerRunner(t *testing.T) *DockerRunner {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Instance = "test-" + t.Name()
 	r, err := NewDockerRunner(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -171,5 +172,131 @@ func TestDockerTimeoutEndsTheSandbox(t *testing.T) {
 	_, err = runIn(t, s, "sleep 60")
 	if err == nil || !strings.Contains(err.Error(), "TOWERCRANE_RUN_TIMEOUT") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Local state must survive the sandbox: apply in one, then a plan in a new
+// one sees no changes; destroy empties it.
+func TestDockerLocalStateSurvivesTheSandbox(t *testing.T) {
+	r := dockerRunner(t)
+	repo := sandboxRepo(t)
+	planFile := filepath.Join(t.TempDir(), "op.tfplan")
+	cfg := func(id string) ExecutorConfig {
+		return ExecutorConfig{RepoPath: repo, WorkingDir: "env", PlanFile: planFile, Runner: r, ID: id}
+	}
+
+	plan := NewExecutor(cfg("state-plan"))
+	if res, err := plan.Plan(); err != nil || res.HasError || !res.HasChanges {
+		t.Fatalf("first plan: %v %+v", err, res)
+	}
+	plan.Close()
+	apply := NewExecutor(cfg("state-apply"))
+	if res, err := apply.ApplyPlan(planFile); err != nil || res.Error != "" {
+		t.Fatalf("apply: %v %+v", err, res)
+	}
+	apply.Close()
+	state, err := os.ReadFile(filepath.Join(repo, "env", "terraform.tfstate"))
+	if err != nil || !strings.Contains(string(state), "terraform_data") {
+		t.Fatalf("the state did not come back to the server's clone: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "env", ".terraform.lock.hcl")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	again := NewExecutor(cfg("state-replan"))
+	res, err := again.Plan()
+	again.Close()
+	if err != nil || res.HasError || res.HasChanges {
+		t.Fatalf("a new sandbox must see the applied state (no changes): %v %+v", err, res)
+	}
+
+	destroy := NewExecutor(cfg("state-destroy"))
+	defer destroy.Close()
+	if res, err := destroy.Destroy(); err != nil || res.Error != "" {
+		t.Fatalf("destroy: %v %+v", err, res)
+	}
+	state, _ = os.ReadFile(filepath.Join(repo, "env", "terraform.tfstate"))
+	if strings.Contains(string(state), `"type": "terraform_data"`) {
+		t.Fatal("destroy must leave an empty state on the server")
+	}
+}
+
+// Cleanup at startup removes this instance's leftovers only: never another
+// TowerCrane's live sandbox on the same Docker host (found by QA: a second
+// instance starting up killed the first one's running plan).
+func TestDockerCleanupOnlyTouchesItsOwnLeftovers(t *testing.T) {
+	other := dockerRunner(t)
+	other.cfg.Instance = "test-other-instance"
+	live, err := other.Open(context.Background(), SessionSpec{RepoPath: sandboxRepo(t), ID: "other-live"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+
+	mine := dockerRunner(t)
+	mine.cfg.Instance = "test-my-instance"
+	leftover, err := mine.Open(context.Background(), SessionSpec{RepoPath: sandboxRepo(t), ID: "my-leftover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leftover.Close()
+
+	// "Restart" this instance: a new runner with the same instance ID.
+	restarted, err := NewDockerRunner(mine.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.Cleanup(context.Background())
+
+	count := func(session string) int {
+		list, err := mine.cli.ContainerList(context.Background(), container.ListOptions{
+			All: true, Filters: filters.NewArgs(filters.Arg("label", labelSession+"="+session)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	if count("other-live") != 1 {
+		t.Fatal("cleanup removed another instance's live sandbox")
+	}
+	if count("my-leftover") != 0 {
+		t.Fatal("cleanup left this instance's leftover behind")
+	}
+	if _, err := runIn(t, live, "echo still-alive"); err != nil {
+		t.Fatalf("the other instance's sandbox stopped working: %v", err)
+	}
+}
+
+// A command killed by the memory limit says so, instead of a bare 137.
+func TestDockerOutOfMemoryIsExplained(t *testing.T) {
+	t.Setenv("TOWERCRANE_RUNNER_MEMORY", "64m")
+	r := dockerRunner(t)
+	s, err := r.Open(context.Background(), SessionSpec{RepoPath: sandboxRepo(t), ID: "test-oom"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Fill memory past the limit (tail keeps reading /dev/zero into RAM).
+	_, err = runIn(t, s, "tail /dev/zero")
+	if err == nil || !strings.Contains(err.Error(), "TOWERCRANE_RUNNER_MEMORY") {
+		t.Fatalf("err = %v, want the memory limit explained", err)
+	}
+}
+
+// $HOME is on the work volume: provider caches (hundreds of MB) must not
+// fill the small /tmp (found by QA: Terragrunt's cache of the aws provider
+// broke init with /tmp as HOME).
+func TestDockerHomeIsOnTheWorkVolume(t *testing.T) {
+	t.Setenv("TOWERCRANE_RUNNER_TMP_SIZE", "16m")
+	r := dockerRunner(t)
+	s, err := r.Open(context.Background(), SessionSpec{RepoPath: sandboxRepo(t), ID: "test-home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := runIn(t, s, `echo "$HOME"; mkdir -p "$HOME/.cache" && head -c 64000000 /dev/zero > "$HOME/.cache/big" && echo wrote-64MB`)
+	if err != nil || got != "/work/home\nwrote-64MB" {
+		t.Fatalf("got %q (%v): a large cache in $HOME must fit", got, err)
 	}
 }

@@ -60,6 +60,11 @@ type Session interface {
 	Import(hostFile string) (string, error)
 	// Export copies a file the session produced to the server.
 	Export(sessionPath, hostFile string) error
+	// SyncBack copies these files or directories (local state, the
+	// providers lock file) from sessionDir back to hostDir, the working
+	// directory in the server's clone, which keeps them between operations.
+	// Missing ones are skipped.
+	SyncBack(sessionDir, hostDir string, names []string) error
 	// Close ends the session (a container is removed with everything in it).
 	Close() error
 }
@@ -76,9 +81,19 @@ type Command struct {
 }
 
 // ExitError is a command that ran and exited with a non-zero status.
-type ExitError struct{ Code int }
+type ExitError struct {
+	Code int
+	// Reason explains an exit the command didn't choose (killed: out of
+	// memory, sandbox removed).
+	Reason string
+}
 
-func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.Code) }
+func (e *ExitError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("exit status %d: %s", e.Code, e.Reason)
+	}
+	return fmt.Sprintf("exit status %d", e.Code)
+}
 
 // exitCode returns the exit status of a command that ran, and whether err
 // is such an exit (false for errors that kept it from running).
@@ -92,8 +107,9 @@ func exitCode(err error) (int, bool) {
 
 // NewRunnerFromEnv builds the runner TOWERCRANE_RUNNER selects. baseEnv is
 // the environment the local runner starts from (the server's, minus every
-// secret: see cloud.BaseEnv); containers start from an empty one.
-func NewRunnerFromEnv(baseEnv func() []string) (Runner, error) {
+// secret: see cloud.BaseEnv); containers start from an empty one. instance
+// identifies this TowerCrane among others sharing a Docker host.
+func NewRunnerFromEnv(baseEnv func() []string, instance string) (Runner, error) {
 	switch kind := strings.ToLower(strings.TrimSpace(os.Getenv("TOWERCRANE_RUNNER"))); kind {
 	case "", "local":
 		return &LocalRunner{BaseEnv: baseEnv}, nil
@@ -102,6 +118,7 @@ func NewRunnerFromEnv(baseEnv func() []string) (Runner, error) {
 		if err != nil {
 			return nil, err
 		}
+		cfg.Instance = instance
 		return NewDockerRunner(cfg)
 	default:
 		return nil, fmt.Errorf("TOWERCRANE_RUNNER=%q: use \"local\" or \"docker\"", kind)

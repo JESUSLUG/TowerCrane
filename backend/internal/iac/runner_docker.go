@@ -48,11 +48,16 @@ import (
 // socket proxy that only allows the calls this file makes.
 
 const (
-	labelRunner  = "towercrane.runner"
-	labelSession = "towercrane.session"
-	workDir      = "/work"
-	repoDir      = workDir + "/repo"
-	planDir      = workDir + "/plan"
+	labelRunner   = "towercrane.runner"
+	labelSession  = "towercrane.session"
+	labelInstance = "towercrane.instance"
+	workDir       = "/work"
+	repoDir       = workDir + "/repo"
+	planDir       = workDir + "/plan"
+	// homeDir is $HOME: engines and Terragrunt keep caches there (the aws
+	// provider alone is ~700 MB), so it lives on the work volume, not in
+	// the small /tmp.
+	homeDir = workDir + "/home"
 )
 
 // DockerConfig configures the docker runner (TOWERCRANE_RUNNER_* variables).
@@ -68,6 +73,10 @@ type DockerConfig struct {
 	CPUs     float64 // cores
 	Pids     int64   // processes and threads
 	TmpBytes int64   // size of the /tmp tmpfs
+	// Instance identifies this TowerCrane (one per database). Its sandboxes
+	// carry it, so cleaning up never touches another TowerCrane's on the
+	// same Docker host.
+	Instance string
 }
 
 // DockerConfigFromEnv reads TOWERCRANE_RUNNER_IMAGE, _NETWORK, _USER,
@@ -107,6 +116,8 @@ type DockerRunner struct {
 	cli *client.Client
 	uid int
 	gid int
+	// started: sandboxes created after it belong to this process.
+	started time.Time
 }
 
 // NewDockerRunner connects to Docker as DOCKER_HOST (and DOCKER_* TLS
@@ -120,7 +131,10 @@ func NewDockerRunner(cfg DockerConfig) (*DockerRunner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("docker runner: %w", err)
 	}
-	return &DockerRunner{cfg: cfg, cli: cli, uid: uid, gid: gid}, nil
+	if cfg.Instance == "" {
+		return nil, errors.New("docker runner: an instance ID is required")
+	}
+	return &DockerRunner{cfg: cfg, cli: cli, uid: uid, gid: gid, started: time.Now()}, nil
 }
 
 func parseUser(u string) (int, int, error) {
@@ -152,17 +166,25 @@ func (r *DockerRunner) Check(ctx context.Context, _ []string) error {
 	return nil
 }
 
-// Cleanup removes runner containers a previous TowerCrane process left
-// behind (it crashed or was killed mid-operation). Call it at startup.
+// Cleanup removes sandboxes a previous process of this TowerCrane left
+// behind (it crashed or was killed mid-operation). Call it at startup. It
+// only touches this instance's sandboxes created before this process
+// started: never another TowerCrane's, never one of its own operations.
 func (r *DockerRunner) Cleanup(ctx context.Context) {
 	list, err := r.cli.ContainerList(ctx, container.ListOptions{
-		All: true, Filters: filters.NewArgs(filters.Arg("label", labelRunner+"=1")),
+		All: true, Filters: filters.NewArgs(
+			filters.Arg("label", labelRunner+"=1"),
+			filters.Arg("label", labelInstance+"="+r.cfg.Instance),
+		),
 	})
 	if err != nil {
 		log.Printf("docker runner: cleanup skipped: %v", err)
 		return
 	}
 	for _, c := range list {
+		if time.Unix(c.Created, 0).After(r.started) {
+			continue
+		}
 		if err := r.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true}); err == nil {
 			log.Printf("docker runner: removed leftover container %s (session %s)", c.ID[:12], c.Labels[labelSession])
 		}
@@ -181,8 +203,8 @@ func (r *DockerRunner) Open(ctx context.Context, spec SessionSpec) (Session, err
 			Entrypoint: []string{"tail", "-f", "/dev/null"},
 			Cmd:        nil,
 			WorkingDir: workDir,
-			Env:        []string{"HOME=/tmp", "CHECKPOINT_DISABLE=1"},
-			Labels:     map[string]string{labelRunner: "1", labelSession: spec.ID},
+			Env:        []string{"HOME=" + homeDir, "CHECKPOINT_DISABLE=1"},
+			Labels:     map[string]string{labelRunner: "1", labelSession: spec.ID, labelInstance: r.cfg.Instance},
 		},
 		&container.HostConfig{
 			NetworkMode:    container.NetworkMode(r.cfg.Network),
@@ -239,6 +261,9 @@ func (r *DockerRunner) writeRepoArchive(w io.Writer, root string) error {
 		return err
 	}
 	if err := dir("plan"); err != nil {
+		return err
+	}
+	if err := dir("home"); err != nil {
 		return err
 	}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -312,7 +337,7 @@ func (s *dockerSession) Run(ctx context.Context, c Command, stdout, stderr io.Wr
 
 	exec, err := s.r.cli.ContainerExecCreate(ctx, s.id, container.ExecOptions{
 		Cmd:          append([]string{c.Binary}, c.Args...),
-		Env:          append([]string{"HOME=/tmp", "CHECKPOINT_DISABLE=1"}, c.Env...),
+		Env:          append([]string{"HOME=" + homeDir, "CHECKPOINT_DISABLE=1"}, c.Env...),
 		WorkingDir:   c.Dir,
 		AttachStdout: true,
 		AttachStderr: true,
@@ -354,13 +379,35 @@ func (s *dockerSession) Run(ctx context.Context, c Command, stdout, stderr io.Wr
 		}
 		if !inspect.Running {
 			if inspect.ExitCode != 0 {
-				return &ExitError{Code: inspect.ExitCode}
+				return &ExitError{Code: inspect.ExitCode, Reason: s.killedReason(inspect.ExitCode)}
 			}
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	return errors.New("docker runner: the command's exit status never arrived")
+}
+
+// killedReason explains a SIGKILL (exit 137): the kernel's OOM killer (the
+// memory limit), or the sandbox stopped under the command.
+func (s *dockerSession) killedReason(code int) string {
+	if code != 137 {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := s.r.cli.ContainerInspect(ctx, s.id)
+	switch {
+	case client.IsErrNotFound(err):
+		return "the sandbox container was removed while the command ran"
+	case err != nil:
+		return "killed"
+	case c.State != nil && c.State.OOMKilled:
+		return fmt.Sprintf("out of memory: the sandbox is limited to %s (TOWERCRANE_RUNNER_MEMORY)", units.BytesSize(float64(s.r.cfg.Memory)))
+	case c.State != nil && !c.State.Running:
+		return "the sandbox container was stopped while the command ran"
+	}
+	return "killed (likely out of memory: TOWERCRANE_RUNNER_MEMORY)"
 }
 
 // Import copies a saved plan from the server into plan/.
@@ -413,6 +460,75 @@ func (s *dockerSession) Export(sessionPath, hostFile string) error {
 			return err
 		}
 		return f.Close()
+	}
+}
+
+// SyncBack copies files the engines left in the working directory back to
+// the server's clone: local state (terraform.tfstate, its backup,
+// terraform.tfstate.d/) and .terraform.lock.hcl. Without it, a project on
+// local state would lose it with the container.
+func (s *dockerSession) SyncBack(sessionDir, hostDir string, names []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for _, name := range names {
+		rc, _, err := s.r.cli.CopyFromContainer(ctx, s.id, path.Join(sessionDir, name))
+		if err != nil {
+			if client.IsErrNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("docker runner: failed to copy %s back: %w", name, err)
+		}
+		err = extractTree(rc, hostDir)
+		rc.Close()
+		if err != nil {
+			return fmt.Errorf("docker runner: failed to write %s back: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// extractTree writes a tar's directories and regular files under dest
+// (private to TowerCrane). Anything else (links, devices) and any path
+// leaving dest are refused: the archive comes from code TowerCrane doesn't
+// trust.
+func extractTree(r io.Reader, dest string) error {
+	dest = filepath.Clean(dest)
+	tr := tar.NewReader(r)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, filepath.FromSlash(hdr.Name))
+		if target != dest && !strings.HasPrefix(target, dest+string(filepath.Separator)) {
+			return fmt.Errorf("refusing %q: outside the working directory", hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o700); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				return err
+			}
+			f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(f, tr); err != nil {
+				f.Close()
+				return err
+			}
+			if err := f.Close(); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("refusing %q: not a regular file or directory", hdr.Name)
+		}
 	}
 }
 

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"database/sql"
 	"log"
 	"time"
@@ -26,7 +28,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	onboardingHandler := NewOnboardingHandler(userStore, integrationStore)
 	repoHandler := NewRepositoryHandler(repoStore, userStore, integrationStore, gh)
 	operationHandler := NewOperationHandler(operationStore, repoStore, userStore, integrationStore, gh)
-	operationHandler.runner = mustRunner()
+	operationHandler.runner = mustRunner(database)
 	prChecker := NewPRChecker(operationHandler, repoStore, integrationStore, gh)
 	rolloutStore := db.NewRolloutStore(database)
 	rollouts := NewRolloutEngine(operationHandler, rolloutStore, repoStore)
@@ -184,8 +186,12 @@ func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFu
 // mustRunner builds the runner TOWERCRANE_RUNNER selects (see iac/runner.go).
 // A misconfigured runner stops the server: running the engines somewhere
 // other than intended is not a fallback to take silently.
-func mustRunner() iac.Runner {
-	r, err := iac.NewRunnerFromEnv(cloud.BaseEnv)
+func mustRunner(database *sql.DB) iac.Runner {
+	instance, err := instanceID(database)
+	if err != nil {
+		log.Fatalf("runner: %v", err)
+	}
+	r, err := iac.NewRunnerFromEnv(cloud.BaseEnv, instance)
 	if err != nil {
 		log.Fatalf("runner: %v", err)
 	}
@@ -201,4 +207,24 @@ func mustRunner() iac.Runner {
 	}
 	log.Printf("runner: %s", r.Name())
 	return r
+}
+
+// instanceID identifies this TowerCrane: a random ID kept in its database,
+// created on first start. Two TowerCranes on the same Docker host (staging
+// and production) have different ones, so neither touches the other's
+// sandboxes.
+func instanceID(database *sql.DB) (string, error) {
+	if _, err := database.Exec(`CREATE TABLE IF NOT EXISTS towercrane_instance (id TEXT PRIMARY KEY)`); err != nil {
+		return "", err
+	}
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	if _, err := database.Exec(`INSERT INTO towercrane_instance (id) SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM towercrane_instance)`, hex.EncodeToString(buf)); err != nil {
+		return "", err
+	}
+	var id string
+	err := database.QueryRow(`SELECT id FROM towercrane_instance LIMIT 1`).Scan(&id)
+	return id, err
 }

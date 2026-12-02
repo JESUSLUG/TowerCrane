@@ -104,11 +104,11 @@ func TestPlanMissingWorkingDir(t *testing.T) {
 
 func TestRunnerFromEnv(t *testing.T) {
 	t.Setenv("TOWERCRANE_RUNNER", "")
-	if r, err := NewRunnerFromEnv(nil); err != nil || r.Name() != "local" {
+	if r, err := NewRunnerFromEnv(nil, "test"); err != nil || r.Name() != "local" {
 		t.Fatalf("default: %v %v", r, err)
 	}
 	t.Setenv("TOWERCRANE_RUNNER", "ssh")
-	if _, err := NewRunnerFromEnv(nil); err == nil {
+	if _, err := NewRunnerFromEnv(nil, "test"); err == nil {
 		t.Fatal("an unknown runner must be refused")
 	}
 }

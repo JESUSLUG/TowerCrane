@@ -63,6 +63,7 @@ func (s *localSession) Binary(name string) string {
 func (s *localSession) PlanPath(hostFile string) string           { return hostFile }
 func (s *localSession) Import(hostFile string) (string, error)    { return hostFile, nil }
 func (s *localSession) Export(sessionPath, hostFile string) error { return nil }
+func (s *localSession) SyncBack(string, string, []string) error   { return nil }
 func (s *localSession) Close() error                              { return nil }
 
 func (s *localSession) Run(_ context.Context, c Command, stdout, stderr io.Writer) error {

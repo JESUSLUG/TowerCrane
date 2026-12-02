@@ -173,6 +173,25 @@ func (e *Executor) init(s Session) (string, error) {
 	return out.String(), nil
 }
 
+// stateFiles are what an apply or destroy may leave in the working
+// directory that must outlive the operation: local state and the providers
+// lock file. The server's clone keeps them (git clean skips them); a sandbox
+// sends them back (Session.SyncBack). Remote state needs none of this.
+var stateFiles = []string{"terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", ".terraform.lock.hcl"}
+
+// syncState brings the working directory's state back to the server after
+// an apply or destroy, whether it succeeded or not (a failed apply may have
+// changed some resources already).
+func (e *Executor) syncState(s Session) error {
+	if err := s.SyncBack(e.workDir(s), e.localWorkDir(), stateFiles); err != nil {
+		if e.config.Log != nil {
+			fmt.Fprintf(e.config.Log, "\nERROR: the local state could not be saved back to TowerCrane: %v\n", err)
+		}
+		return err
+	}
+	return nil
+}
+
 // RunTimeout is how long one tofu/terraform/terragrunt command may run:
 // TOWERCRANE_RUN_TIMEOUT (a Go duration such as 90m), 2 hours by default.
 func RunTimeout() time.Duration {
@@ -275,12 +294,17 @@ func (e *Executor) ApplyPlan(planFile string) (*ApplyResult, error) {
 		return result, nil
 	}
 	var out, stderr bytes.Buffer
-	if err := e.run(s, &out, &stderr, "apply", "-input=false", "-no-color", "-auto-approve", inSession); err != nil {
-		result.Output = out.String()
-		result.Error = fmt.Sprintf("Apply failed: %s\nStderr: %s", err.Error(), stderr.String())
+	runErr := e.run(s, &out, &stderr, "apply", "-input=false", "-no-color", "-auto-approve", inSession)
+	syncErr := e.syncState(s)
+	result.Output = out.String()
+	if runErr != nil {
+		result.Error = fmt.Sprintf("Apply failed: %s\nStderr: %s", runErr.Error(), stderr.String())
 		return result, nil
 	}
-	result.Output = out.String()
+	if syncErr != nil {
+		result.Error = "Applied, but the local state could not be saved back: " + syncErr.Error()
+		return result, nil
+	}
 	result.Changed = strings.Contains(result.Output, "Apply complete")
 	result.AppliedResources = e.parseAppliedResources(result.Output)
 	return result, nil
@@ -305,11 +329,16 @@ func (e *Executor) Destroy() (*DestroyResult, error) {
 		}
 	}
 	var out, stderr bytes.Buffer
-	if err := e.run(s, &out, &stderr, append([]string{"destroy", "-input=false", "-no-color", "-auto-approve"}, e.targetArgs()...)...); err != nil {
-		result.Error = fmt.Sprintf("Destroy failed: %s\nStderr: %s", err.Error(), stderr.String())
+	runErr := e.run(s, &out, &stderr, append([]string{"destroy", "-input=false", "-no-color", "-auto-approve"}, e.targetArgs()...)...)
+	syncErr := e.syncState(s)
+	result.Output = out.String()
+	if runErr != nil {
+		result.Error = fmt.Sprintf("Destroy failed: %s\nStderr: %s", runErr.Error(), stderr.String())
 		return result, nil
 	}
-	result.Output = out.String()
+	if syncErr != nil {
+		result.Error = "Destroyed, but the local state could not be saved back: " + syncErr.Error()
+	}
 	return result, nil
 }
 
