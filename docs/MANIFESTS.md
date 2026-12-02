@@ -379,9 +379,9 @@ Cross-repository `dependsOn` is planned (issue #1).
 ## Engines
 
 `spec.source.engine` selects **OpenTofu** (default) or **Terraform**. A `source.path` with a
-`terragrunt.hcl` runs through **Terragrunt** driving that engine. The server needs the binaries;
-`TOWERCRANE_TOFU_BIN`, `TOWERCRANE_TERRAFORM_BIN` and `TOWERCRANE_TERRAGRUNT_BIN` override their
-paths.
+`terragrunt.hcl` runs through **Terragrunt** driving that engine. They run in a sandbox container per
+operation (the runner image has them) or, with the `local` runner, from the server's `PATH`; see
+[RUNNER.md](./RUNNER.md).
 
 ## Variables and secrets
 

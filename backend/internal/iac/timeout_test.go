@@ -3,7 +3,7 @@
 package iac
 
 import (
-	"os/exec"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +11,9 @@ import (
 
 func TestRunTimeoutStopsTheCommand(t *testing.T) {
 	t.Setenv("TOWERCRANE_RUN_TIMEOUT", "200ms")
-	e := NewExecutor(ExecutorConfig{})
+	s := &localSession{}
 	start := time.Now()
-	err := e.run(exec.Command("sh", "-c", "sleep 30 & wait"), nil, nil)
+	err := s.Run(context.Background(), Command{Binary: "sh", Args: []string{"-c", "sleep 30 & wait"}}, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "TOWERCRANE_RUN_TIMEOUT") {
 		t.Fatalf("err = %v", err)
 	}

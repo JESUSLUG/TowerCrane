@@ -2,19 +2,19 @@ package iac
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"path"
 	"strings"
 	"sync"
 	"time"
 )
 
 type ExecutorConfig struct {
-	RepoPath    string // Path to cloned repository
+	RepoPath    string // Path to cloned repository (on the server)
 	Environment string // dev, prod, etc
 	WorkingDir  string // Subdirectory within repo (e.g., "environments/dev")
 	// TargetAddresses restricts plan/apply/destroy to these Terraform resource
@@ -22,11 +22,13 @@ type ExecutorConfig struct {
 	// primitive; not used by the policy, which checks the whole plan instead
 	// (see internal/tfmap.PlanGate).
 	TargetAddresses []string
-	// PlanFile is where Plan saves the binary plan (outside the repository
-	// clone, so it survives workspace resets) for ApplyPlan to apply later.
+	// PlanFile is where Plan saves the binary plan on the server (outside
+	// the repository clone, so it survives workspace resets) for ApplyPlan
+	// to apply later.
 	PlanFile string
-	// Env is the complete environment tofu runs with (see cloud.BaseEnv);
-	// the server's own environment is never inherited.
+	// Env is the operation's environment: cloud credentials, TF_VAR_*,
+	// TOWERCRANE_*. The server's own environment is never inherited (the
+	// runner adds only what it needs).
 	Env []string
 	// Engine is "opentofu" (default) or "terraform".
 	Engine string
@@ -36,155 +38,139 @@ type ExecutorConfig struct {
 	// Log, when set, receives every command line and its output (stdout and
 	// stderr) as it runs, so the UI can show live logs.
 	Log io.Writer
+	// Runner is where the commands run (nil: a local runner with an empty
+	// base environment). See runner.go.
+	Runner Runner
+	// ID names the session (an operation ID).
+	ID string
 }
 
-// Binary paths, overridable for installs outside PATH.
-func engineBinary(engine string) string {
-	if engine == "terraform" {
-		return envOr("TOWERCRANE_TERRAFORM_BIN", "terraform")
-	}
-	return envOr("TOWERCRANE_TOFU_BIN", "tofu")
-}
-
-func envOr(name, def string) string {
-	if v := os.Getenv(name); v != "" {
-		return v
-	}
-	return def
-}
-
-// Binary is what the executor runs: the engine, or Terragrunt.
-func (e *Executor) Binary() string {
-	if e.config.Terragrunt {
-		return envOr("TOWERCRANE_TERRAGRUNT_BIN", "terragrunt")
-	}
-	return engineBinary(e.config.Engine)
-}
-
-// CheckBinaries reports a clear error when a required binary is missing.
-func (e *Executor) CheckBinaries() error {
-	bins := []string{engineBinary(e.config.Engine)}
-	if e.config.Terragrunt {
-		bins = append(bins, e.Binary())
-	}
-	for _, b := range bins {
-		if _, err := exec.LookPath(b); err != nil {
-			return fmt.Errorf("%s is not installed on the TowerCrane server (looked for %q)", filepath.Base(b), b)
-		}
-	}
-	return nil
-}
-
+// Executor runs one operation's engine commands in one runner session,
+// opened on first use. Call Close when the operation is done.
 type Executor struct {
 	config ExecutorConfig
+
+	mu          sync.Mutex
+	session     Session
+	initialized bool
 }
 
 type PlanResult struct {
 	// HasChanges is false when tofu reported "No changes".
 	HasChanges bool
 	Output     string
-	Changes  []string // List of resources that will change
-	HasError bool
-	Error    string
+	Changes    []string // List of resources that will change
+	HasError   bool
+	Error      string
 }
 
 type ApplyResult struct {
-	Output   string
-	Error    string
-	Changed  bool
+	Output           string
+	Error            string
+	Changed          bool
 	AppliedResources []string
 }
 
 type DestroyResult struct {
-	Output   string
-	Error    string
+	Output string
+	Error  string
 }
 
 func NewExecutor(config ExecutorConfig) *Executor {
+	if config.Runner == nil {
+		config.Runner = &LocalRunner{}
+	}
 	return &Executor{config: config}
 }
 
-func (e *Executor) getWorkDir() string {
-	if e.config.WorkingDir != "" {
-		return filepath.Join(e.config.RepoPath, e.config.WorkingDir)
+// engineName is the engine binary's name.
+func (e *Executor) engineName() string {
+	if e.config.Engine == "terraform" {
+		return "terraform"
 	}
-	return e.config.RepoPath
+	return "tofu"
 }
 
-// command builds a tofu invocation in dir with the configured environment.
-func (e *Executor) command(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command(e.Binary(), args...)
-	cmd.Dir = dir
-	cmd.Env = append([]string{}, e.config.Env...)
-	if len(cmd.Env) == 0 {
-		cmd.Env = []string{} // non-nil: never inherit the server environment
-	}
+// CheckBinaries reports a clear error when the runner can't run the
+// required binaries.
+func (e *Executor) CheckBinaries() error {
+	bins := []string{e.engineName()}
 	if e.config.Terragrunt {
-		engine := engineBinary(e.config.Engine)
-		cmd.Env = append(cmd.Env,
-			"TG_TF_PATH="+engine, "TERRAGRUNT_TFPATH="+engine,
-			"TG_NON_INTERACTIVE=true", "TERRAGRUNT_NON_INTERACTIVE=true",
-			// Create the remote state backend (e.g. the S3 bucket) the
-			// first time a unit uses it.
-			"TG_BACKEND_BOOTSTRAP=true",
-			"TG_NO_COLOR=true",
-		)
+		bins = append(bins, "terragrunt")
 	}
-	return cmd
+	return e.config.Runner.Check(context.Background(), bins)
 }
 
-// run runs cmd, copying its output to stdout/stderr and to the live log.
-func (e *Executor) run(cmd *exec.Cmd, stdout, stderr io.Writer) error {
-	if stdout == nil {
-		stdout = io.Discard
+// open starts the session on first use.
+func (e *Executor) open() (Session, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.session != nil {
+		return e.session, nil
 	}
-	if stderr == nil {
-		stderr = io.Discard
+	s, err := e.config.Runner.Open(context.Background(), SessionSpec{RepoPath: e.config.RepoPath, ID: e.config.ID})
+	if err != nil {
+		return nil, err
 	}
+	if e.config.Log != nil && e.config.Runner.Name() != "local" {
+		fmt.Fprintf(e.config.Log, "Running in an isolated %s sandbox\n", e.config.Runner.Name())
+	}
+	e.session = s
+	return s, nil
+}
+
+// Close ends the session (a sandbox container is removed with everything
+// in it). Safe to call more than once, or without a session.
+func (e *Executor) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.session == nil {
+		return nil
+	}
+	err := e.session.Close()
+	e.session = nil
+	e.initialized = false
+	return err
+}
+
+func (e *Executor) workDir(s Session) string {
+	if e.config.WorkingDir != "" {
+		return path.Join(s.Root(), e.config.WorkingDir)
+	}
+	return s.Root()
+}
+
+// run runs the engine (or Terragrunt) with args in the working directory,
+// copying its output to stdout/stderr and to the live log.
+func (e *Executor) run(s Session, stdout, stderr io.Writer, args ...string) error {
+	bin, env := e.binaryFor(s), e.runEnv(s)
+	stdout, stderr = orDiscard(stdout), orDiscard(stderr)
 	if e.config.Log != nil {
 		// stdout and stderr are copied from two goroutines.
 		log := &lockedWriter{w: e.config.Log}
-		fmt.Fprintf(log, "\n$ %s %s\n", filepath.Base(cmd.Path), strings.Join(cmd.Args[1:], " "))
+		fmt.Fprintf(log, "\n$ %s %s\n", path.Base(bin), strings.Join(args, " "))
 		same := stdout == stderr
 		stdout = io.MultiWriter(stdout, log)
 		if same {
-			stderr = stdout // one writer: os/exec then never writes to it concurrently
+			stderr = stdout
 		} else {
 			stderr = io.MultiWriter(stderr, log)
 		}
 	}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	// Its own process group, so a timeout also stops the providers it runs.
-	newProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		return err
+	return s.Run(context.Background(), Command{Binary: bin, Args: args, Dir: e.workDir(s), Env: env}, stdout, stderr)
+}
+
+// init runs `init` once per session.
+func (e *Executor) init(s Session) (string, error) {
+	if e.initialized {
+		return "", nil
 	}
-	limit := RunTimeout()
-	done := make(chan struct{})
-	timedOut := make(chan struct{})
-	go func() {
-		select {
-		case <-done:
-			return
-		case <-time.After(limit):
-		}
-		close(timedOut)
-		// Ask nicely first (tofu releases its state lock), then stop it.
-		stopProcessGroup(cmd, false)
-		select {
-		case <-done:
-		case <-time.After(time.Minute):
-			stopProcessGroup(cmd, true)
-		}
-	}()
-	err := cmd.Wait()
-	close(done)
-	select {
-	case <-timedOut:
-		return fmt.Errorf("%s took longer than %s and was stopped (TOWERCRANE_RUN_TIMEOUT)", filepath.Base(cmd.Path), limit)
-	default:
-		return err
+	var out bytes.Buffer
+	if err := e.run(s, &out, &out, "init", "-input=false", "-no-color"); err != nil {
+		return out.String(), err
 	}
+	e.initialized = true
+	return out.String(), nil
 }
 
 // RunTimeout is how long one tofu/terraform/terragrunt command may run:
@@ -217,40 +203,31 @@ func (e *Executor) targetArgs() []string {
 	return args
 }
 
-// Plan executes terraform plan
+// Plan runs init and plan, and saves the plan to PlanFile on the server.
 func (e *Executor) Plan() (*PlanResult, error) {
-	workDir := e.getWorkDir()
-
-	// Check if working directory exists
-	if _, err := os.Stat(workDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("working directory does not exist: %s", workDir)
+	if _, err := os.Stat(e.localWorkDir()); os.IsNotExist(err) {
+		return nil, fmt.Errorf("working directory does not exist: %s", e.config.WorkingDir)
 	}
-
+	s, err := e.open()
+	if err != nil {
+		return nil, err
+	}
 	result := &PlanResult{}
-
-	// Init terraform/opentofu
-	initCmd := e.command(workDir, "init", "-input=false", "-no-color")
-
-	var initOutput bytes.Buffer
-	if err := e.run(initCmd, nil, &initOutput); err != nil {
+	if out, err := e.init(s); err != nil {
 		result.HasError = true
-		result.Error = fmt.Sprintf("Init failed: %s\nOutput: %s", err.Error(), initOutput.String())
+		result.Error = fmt.Sprintf("Init failed: %s\nOutput: %s", err.Error(), out)
 		return result, nil
 	}
 
-	// Run the plan. -detailed-exitcode: 0 = no changes, 2 = changes.
-	planFile := e.config.PlanFile
-	if planFile == "" {
-		planFile = "tfplan"
+	// -detailed-exitcode: 0 = no changes, 2 = changes.
+	hostPlan := e.config.PlanFile
+	planFile := "tfplan"
+	if hostPlan != "" {
+		planFile = s.PlanPath(hostPlan)
 	}
-	planArgs := append([]string{"plan", "-input=false", "-no-color", "-detailed-exitcode", "-out=" + planFile}, e.targetArgs()...)
-	planCmd := e.command(workDir, planArgs...)
-
-	var planOutput bytes.Buffer
-	var planErr bytes.Buffer
-
-	err := e.run(planCmd, &planOutput, &planErr)
-	if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 2 {
+	var planOutput, planErr bytes.Buffer
+	err = e.run(s, &planOutput, &planErr, append([]string{"plan", "-input=false", "-no-color", "-detailed-exitcode", "-out=" + planFile}, e.targetArgs()...)...)
+	if code, ok := exitCode(err); ok && code == 2 {
 		result.HasChanges = true
 		err = nil
 	}
@@ -259,86 +236,46 @@ func (e *Executor) Plan() (*PlanResult, error) {
 		result.Error = fmt.Sprintf("Plan failed: %s\nStderr: %s", err.Error(), planErr.String())
 		return result, nil
 	}
-
-	output := planOutput.String()
-	result.Output = output
-	result.HasError = false
-
-	// Parse changes from output
-	result.Changes = e.parseChanges(output)
-
+	if hostPlan != "" {
+		if err := s.Export(planFile, hostPlan); err != nil {
+			return nil, err
+		}
+	}
+	result.Output = planOutput.String()
+	result.Changes = e.parseChanges(result.Output)
 	return result, nil
 }
 
-// Apply executes terraform apply
-func (e *Executor) Apply() (*ApplyResult, error) {
-	workDir := e.getWorkDir()
-
-	// Check if working directory exists
-	if _, err := os.Stat(workDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("working directory does not exist: %s", workDir)
+// localWorkDir is the working directory in the server's clone (to check it
+// exists before starting a session).
+func (e *Executor) localWorkDir() string {
+	if e.config.WorkingDir != "" {
+		return path.Join(e.config.RepoPath, e.config.WorkingDir)
 	}
-
-	result := &ApplyResult{}
-
-	// Check if tfplan exists from previous plan. When TargetAddresses are set
-	// (an edit-scope restriction applies), always regenerate the plan so a
-	// stale, unrestricted tfplan can never be applied unchecked.
-	tfplanPath := filepath.Join(workDir, "tfplan")
-	_, statErr := os.Stat(tfplanPath)
-	if statErr != nil || len(e.config.TargetAddresses) > 0 {
-		// Run plan first
-		planArgs := append([]string{"plan", "-input=false", "-no-color", "-out=tfplan"}, e.targetArgs()...)
-		planCmd := e.command(workDir, planArgs...)
-
-		var planErr bytes.Buffer
-		if err := e.run(planCmd, nil, &planErr); err != nil && err.Error() != "exit status 2" {
-			result.Error = fmt.Sprintf("Plan failed: %s", planErr.String())
-			return result, nil
-		}
-	}
-
-	// Run apply with tfplan
-	applyCmd := e.command(workDir, "apply", "-input=false", "-no-color", "-auto-approve", "tfplan")
-
-	var applyOutput bytes.Buffer
-	var applyErr bytes.Buffer
-
-	if err := e.run(applyCmd, &applyOutput, &applyErr); err != nil {
-		result.Error = fmt.Sprintf("Apply failed: %s\nStderr: %s", err.Error(), applyErr.String())
-		return result, nil
-	}
-
-	output := applyOutput.String()
-	result.Output = output
-	result.Changed = strings.Contains(output, "Apply complete")
-	result.AppliedResources = e.parseAppliedResources(output)
-
-	// Clean up tfplan file
-	os.Remove(tfplanPath)
-
-	return result, nil
+	return e.config.RepoPath
 }
 
 // ApplyPlan applies exactly the saved plan in planFile (what an approver
 // confirmed). tofu refuses it if the state changed since it was created.
 func (e *Executor) ApplyPlan(planFile string) (*ApplyResult, error) {
-	workDir := e.getWorkDir()
 	if _, err := os.Stat(planFile); err != nil {
 		return nil, fmt.Errorf("saved plan not found (%v); run a new plan", err)
 	}
-
+	s, err := e.open()
+	if err != nil {
+		return nil, err
+	}
+	inSession, err := s.Import(planFile)
+	if err != nil {
+		return nil, err
+	}
 	result := &ApplyResult{}
-	initCmd := e.command(workDir, "init", "-input=false", "-no-color")
-	var initOut bytes.Buffer
-	if err := e.run(initCmd, &initOut, &initOut); err != nil {
-		result.Error = fmt.Sprintf("Init failed: %s\n%s", err, initOut.String())
+	if out, err := e.init(s); err != nil {
+		result.Error = fmt.Sprintf("Init failed: %s\n%s", err, out)
 		return result, nil
 	}
-
-	applyCmd := e.command(workDir, "apply", "-input=false", "-no-color", "-auto-approve", planFile)
 	var out, stderr bytes.Buffer
-	if err := e.run(applyCmd, &out, &stderr); err != nil {
+	if err := e.run(s, &out, &stderr, "apply", "-input=false", "-no-color", "-auto-approve", inSession); err != nil {
 		result.Output = out.String()
 		result.Error = fmt.Sprintf("Apply failed: %s\nStderr: %s", err.Error(), stderr.String())
 		return result, nil
@@ -349,63 +286,55 @@ func (e *Executor) ApplyPlan(planFile string) (*ApplyResult, error) {
 	return result, nil
 }
 
-// Destroy executes terraform destroy
+// Destroy runs destroy.
 func (e *Executor) Destroy() (*DestroyResult, error) {
-	workDir := e.getWorkDir()
-
-	// Check if working directory exists
-	if _, err := os.Stat(workDir); os.IsNotExist(err) {
-		return nil, fmt.Errorf("working directory does not exist: %s", workDir)
+	if _, err := os.Stat(e.localWorkDir()); os.IsNotExist(err) {
+		return nil, fmt.Errorf("working directory does not exist: %s", e.config.WorkingDir)
 	}
-
+	s, err := e.open()
+	if err != nil {
+		return nil, err
+	}
 	result := &DestroyResult{}
-
-	// Run destroy
-	destroyArgs := append([]string{"destroy", "-input=false", "-no-color", "-auto-approve"}, e.targetArgs()...)
-	destroyCmd := e.command(workDir, destroyArgs...)
-
-	var destroyOutput bytes.Buffer
-	var destroyErr bytes.Buffer
-
-	if err := e.run(destroyCmd, &destroyOutput, &destroyErr); err != nil {
-		result.Error = fmt.Sprintf("Destroy failed: %s\nStderr: %s", err.Error(), destroyErr.String())
+	// The local runner reuses the clone's .terraform; a sandbox starts
+	// empty and needs init first (the engines' own destroy doesn't init).
+	if s.Root() != e.config.RepoPath {
+		if out, err := e.init(s); err != nil {
+			result.Error = fmt.Sprintf("Init failed: %s\n%s", err, out)
+			return result, nil
+		}
+	}
+	var out, stderr bytes.Buffer
+	if err := e.run(s, &out, &stderr, append([]string{"destroy", "-input=false", "-no-color", "-auto-approve"}, e.targetArgs()...)...); err != nil {
+		result.Error = fmt.Sprintf("Destroy failed: %s\nStderr: %s", err.Error(), stderr.String())
 		return result, nil
 	}
-
-	result.Output = destroyOutput.String()
-
+	result.Output = out.String()
 	return result, nil
 }
 
 // parseChanges extracts resource changes from terraform plan output
 func (e *Executor) parseChanges(output string) []string {
 	var changes []string
-	lines := strings.Split(output, "\n")
-
-	for _, line := range lines {
+	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		// Terraform plan output shows changes with # prefix
 		if strings.HasPrefix(line, "#") || strings.Contains(line, "will be") {
 			changes = append(changes, line)
 		}
 	}
-
 	return changes
 }
 
 // parseAppliedResources extracts applied resources from apply output
 func (e *Executor) parseAppliedResources(output string) []string {
 	var resources []string
-	lines := strings.Split(output, "\n")
-
-	for _, line := range lines {
+	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
-		// Look for applied resources
 		if strings.Contains(line, ": Creating") || strings.Contains(line, ": Modifying") {
 			resources = append(resources, line)
 		}
 	}
-
 	return resources
 }
 
@@ -417,13 +346,29 @@ type PlannedChange struct {
 }
 
 // ShowPlan reads a saved plan with `tofu show -json` and returns its
-// resource changes. Must run in the same workspace the plan was made in.
+// resource changes. It needs the providers the plan was made with: in a new
+// session it runs init first.
 func (e *Executor) ShowPlan(planFile string) ([]PlannedChange, error) {
-	cmd := e.command(e.getWorkDir(), "show", "-json", "-no-color", planFile)
+	s, err := e.open()
+	if err != nil {
+		return nil, err
+	}
+	inSession, err := s.Import(planFile)
+	if err != nil {
+		return nil, err
+	}
+	if s.Root() != e.config.RepoPath {
+		if out, err := e.init(s); err != nil {
+			return nil, fmt.Errorf("init before reading the plan failed: %w (%s)", err, strings.TrimSpace(out))
+		}
+	}
 	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	// Not copied to the live log: it is TowerCrane's own check, and the JSON is long.
+	err = s.Run(context.Background(), Command{
+		Binary: e.binaryFor(s), Args: []string{"show", "-json", "-no-color", inSession},
+		Dir: e.workDir(s), Env: e.runEnv(s),
+	}, &out, &stderr)
+	if err != nil {
 		return nil, fmt.Errorf("tofu show failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 	var doc struct {
@@ -443,4 +388,29 @@ func (e *Executor) ShowPlan(planFile string) ([]PlannedChange, error) {
 		changes = append(changes, PlannedChange{Address: rc.Address, Mode: rc.Mode, Actions: rc.Change.Actions})
 	}
 	return changes, nil
+}
+
+// binaryFor is what runs: the engine, or Terragrunt driving it.
+func (e *Executor) binaryFor(s Session) string {
+	if e.config.Terragrunt {
+		return s.Binary("terragrunt")
+	}
+	return s.Binary(e.engineName())
+}
+
+// runEnv is the operation's environment, plus Terragrunt's settings.
+func (e *Executor) runEnv(s Session) []string {
+	env := append([]string{}, e.config.Env...)
+	if e.config.Terragrunt {
+		engine := s.Binary(e.engineName())
+		env = append(env,
+			"TG_TF_PATH="+engine, "TERRAGRUNT_TFPATH="+engine,
+			"TG_NON_INTERACTIVE=true", "TERRAGRUNT_NON_INTERACTIVE=true",
+			// Create the remote state backend (e.g. the S3 bucket) the
+			// first time a unit uses it.
+			"TG_BACKEND_BOOTSTRAP=true",
+			"TG_NO_COLOR=true",
+		)
+	}
+	return env
 }

@@ -85,7 +85,7 @@ These are the pieces that exist today. Most of them have only been tried in smal
 
 ### Engines
 - **OpenTofu** (default), **Terraform**, and **Terragrunt** for any `source.path` with a `terragrunt.hcl`.
-- Override binary paths with `TOWERCRANE_TOFU_BIN`, `TOWERCRANE_TERRAFORM_BIN` and `TOWERCRANE_TERRAGRUNT_BIN`.
+- They run in a **runner**: a sandbox container per operation (`TOWERCRANE_RUNNER=docker`, with versions pinned in `backend/runner.Dockerfile`) or a subprocess of the server (`local`, for development; `TOWERCRANE_TOFU_BIN`, `TOWERCRANE_TERRAFORM_BIN` and `TOWERCRANE_TERRAGRUNT_BIN` override the binary paths). See [docs/RUNNER.md](./docs/RUNNER.md).
 
 ### Access and security
 - Sign in with **email/password** or **GitHub OAuth**.
@@ -98,11 +98,11 @@ These are the pieces that exist today. Most of them have only been tried in smal
 - `TOWERCRANE_ENCRYPTION_KEY` is required and separate from `JWT_SECRET`, so one leaking doesn't expose the other.
 - In Docker, the backend runs as an unprivileged user, the frontend is served by nginx with security headers (CSP, no framing), and every port listens only on `127.0.0.1`. Use `DB_SSLMODE=verify-full` for a remote database.
 
-**How far runs are isolated (today).** A plan or apply runs the repository's code (providers, `external` data sources, `local-exec`) as the same OS user as the TowerCrane server. TowerCrane tries to limit what that code can reach: the server process is marked non-dumpable, so its environment and memory (`JWT_SECRET`, the GitHub App key, the database password) can't be read through `/proc`; `tofu` gets a clean environment with only the cloud account's credentials; saved plans are checked against a hash before they are applied; and each command is stopped after `TOWERCRANE_RUN_TIMEOUT` (2h by default). It can still read files that user can read: other repositories' workspaces, a local `backend/.env`, a key file given in `GITHUB_APP_PRIVATE_KEY_PATH`, and, on a cloud VM, the instance metadata (its IAM role). Until each run gets its own user or container, only connect repositories whose merges you trust, pass secrets as environment variables rather than files, keep `WORKSPACE_DIR` outside `/tmp`, and block the metadata endpoint (or use IMDSv2 with a hop limit of 1).
+**Where runs happen.** A plan or apply runs the repository's code (providers, `external` data sources, `local-exec`, Terragrunt hooks). With `TOWERCRANE_RUNNER=docker` (what `docker-compose.yml` uses) every operation runs in its own throwaway container: a copy of the repository without `.git`, only the cloud account's credentials, a non-root user with no capabilities and a read-only root filesystem, memory/CPU/process limits, and a network apart from TowerCrane's database and API. It is removed when the operation ends. The backend reaches Docker only through a socket proxy that allows those calls. The default `local` runner, for development, runs the engines as subprocesses of the server: it strips the server's secrets from their environment, but they can read what the server's OS user can. See [docs/RUNNER.md](./docs/RUNNER.md).
 
 ## Quick start (local)
 
-**Requirements:** Go 1.26+, Node.js 20+, Docker, and `tofu` (and `terraform` / `terragrunt` if you use them) on the `PATH`.
+**Requirements:** Go 1.26+, Node.js 20+, Docker, and `tofu` (and `terraform` / `terragrunt` if you use them) on the `PATH` for the default `local` runner. To run operations in sandbox containers instead, see [docs/RUNNER.md](./docs/RUNNER.md).
 
 ### 1. Start PostgreSQL and Floci
 

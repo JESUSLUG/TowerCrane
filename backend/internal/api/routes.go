@@ -3,11 +3,15 @@ package api
 import (
 	"context"
 	"database/sql"
+	"log"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/cloud"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/githubapp"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/iac"
 )
 
 func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
@@ -22,6 +26,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	onboardingHandler := NewOnboardingHandler(userStore, integrationStore)
 	repoHandler := NewRepositoryHandler(repoStore, userStore, integrationStore, gh)
 	operationHandler := NewOperationHandler(operationStore, repoStore, userStore, integrationStore, gh)
+	operationHandler.runner = mustRunner()
 	prChecker := NewPRChecker(operationHandler, repoStore, integrationStore, gh)
 	rolloutStore := db.NewRolloutStore(database)
 	rollouts := NewRolloutEngine(operationHandler, rolloutStore, repoStore)
@@ -174,4 +179,26 @@ func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFu
 		}
 		c.JSON(200, res)
 	}
+}
+
+// mustRunner builds the runner TOWERCRANE_RUNNER selects (see iac/runner.go).
+// A misconfigured runner stops the server: running the engines somewhere
+// other than intended is not a fallback to take silently.
+func mustRunner() iac.Runner {
+	r, err := iac.NewRunnerFromEnv(cloud.BaseEnv)
+	if err != nil {
+		log.Fatalf("runner: %v", err)
+	}
+	if d, ok := r.(*iac.DockerRunner); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := d.Check(ctx, nil); err != nil {
+			// Reported again on every operation until it is fixed.
+			log.Printf("WARNING %v", err)
+		} else {
+			d.Cleanup(ctx)
+		}
+	}
+	log.Printf("runner: %s", r.Name())
+	return r
 }

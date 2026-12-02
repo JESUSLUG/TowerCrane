@@ -48,6 +48,7 @@ Complete reference guide to all TowerCrane documentation.
 |------|---------|----------|--------|
 | [MANIFESTS.md](/docs/MANIFESTS.md) | Manifests reference: Project, Application, Group, Job (Diagram switched off); policy and roles | Everyone | 15-20 min |
 | [GITHUB_APP_SETUP.md](/docs/GITHUB_APP_SETUP.md) | GitHub App, repositories and cloud accounts | DevOps/Developers | 10 min |
+| [RUNNER.md](/docs/RUNNER.md) | Where plans and applies run: sandbox containers per operation, or local | DevOps/Developers | 5 min |
 | [ARCHITECTURE.md](/docs/ARCHITECTURE.md) | System design and diagrams | Architects/Developers | 15-20 min |
 | [GITHUB_OAUTH_SETUP.md](/docs/GITHUB_OAUTH_SETUP.md) | OAuth2 configuration | DevOps/Developers | 5-10 min |
 

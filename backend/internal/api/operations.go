@@ -33,6 +33,10 @@ type OperationHandler struct {
 	repositoryStore *db.RepositoryStore
 	userStore       *db.UserStore
 
+	// runner is where the engines run: a local subprocess or a sandbox
+	// container per operation (TOWERCRANE_RUNNER, see iac/runner.go).
+	runner iac.Runner
+
 	// onPlanResolved tells the rollout engine that a plan waiting for a
 	// "yes" was confirmed (apply = its apply, possibly still running) or
 	// discarded (apply = nil).
@@ -332,7 +336,10 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		Engine:      dec.App.EngineName(),
 		Terragrunt:  isTerragrunt(dec.Files, dec.App),
 		Log:         live,
+		Runner:      oh.runner,
+		ID:          operation.ID,
 	})
+	defer executor.Close()
 	if err := executor.CheckBinaries(); err != nil {
 		oh.fail(operation, "", err.Error())
 		return
@@ -557,7 +564,9 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	executor := iac.NewExecutor(iac.ExecutorConfig{
 		RepoPath: ws.CodePath, Environment: apply.Environment, WorkingDir: apply.WorkingDir, Env: env,
 		Engine: app.EngineName(), Terragrunt: isTerragrunt(ws.Files, app), Log: live,
+		Runner: oh.runner, ID: apply.ID,
 	})
+	defer executor.Close()
 	if !plan.Emergency {
 		dec, err := oh.evaluateApp(plan.RepositoryID, ws)
 		if err != nil {
@@ -698,14 +707,15 @@ func (oh *OperationHandler) prepareWorkspace(operation *db.Operation, repo *mode
 	return localPath, nil
 }
 
-// tofuEnv is the environment tofu runs with: the server environment minus
-// every credential, plus the instance's cloud account (its Group's, or
+// tofuEnv is the operation's environment: the instance's cloud account (its Group's, or
 // spec.destination.cloudAccount), TOWERCRANE_* facts about the instance and
 // the manifest's spec.variables as TF_VAR_<name>. TowerCrane never stores
 // application secrets: code that needs one reads it from the cloud (e.g.
-// AWS Secrets Manager).
+// AWS Secrets Manager). The runner adds what it needs to run the engines
+// (the local runner: the server environment minus every secret; a sandbox
+// container: nothing of the server).
 func (oh *OperationHandler) tofuEnv(repo *models.Repository, app *manifest.Application, live *liveLog) ([]string, error) {
-	env := cloud.BaseEnv()
+	var env []string
 
 	acct, override, err := oh.cloudAccountFor(repo, app)
 	if err != nil {

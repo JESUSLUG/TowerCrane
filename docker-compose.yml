@@ -21,7 +21,7 @@ services:
   # Floci: local AWS emulator TowerCrane applies to during development.
   # Add it in Integrations -> Cloud providers with account 000000000000,
   # keys test/test, region us-east-1 and endpoint http://localhost:4566
-  # (http://floci:4566 when the backend itself runs in this compose).
+  # (http://floci:4566 when operations run in sandbox containers, as in this compose).
   floci:
     image: floci/floci:2.3.0
     container_name: towercrane-floci
@@ -35,6 +35,43 @@ services:
       # socket gives Floci full control of Docker on this machine: local
       # development only, never on a shared host.
       - /var/run/docker.sock:/var/run/docker.sock
+    # Also on the runner network, so operations reach it as http://floci:4566.
+    networks: [default, runner]
+    restart: unless-stopped
+
+  # The image every plan/apply/destroy runs in (one throwaway container per
+  # operation, see backend/runner.Dockerfile). Built here; this service only
+  # exists to build it and exits at once.
+  runner:
+    build:
+      context: ./backend
+      dockerfile: runner.Dockerfile
+    image: towercrane-runner:latest
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+
+  # The backend's only door to Docker: a proxy that allows the calls the
+  # runner makes (create, start, exec, copy, remove containers; inspect the
+  # image and network) and nothing else (no builds, swarm, secrets,
+  # volumes or system calls). It sits on an internal network only the
+  # backend joins.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.4.1
+    container_name: towercrane-docker-proxy
+    environment:
+      POST: 1
+      CONTAINERS: 1
+      EXEC: 1
+      IMAGES: 1
+      NETWORKS: 1
+      ALLOW_START: 1
+      EVENTS: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [docker-api]
+    read_only: true
+    tmpfs: [/run, /tmp] # it writes its haproxy config to /tmp at start
     restart: unless-stopped
 
   backend:
@@ -54,15 +91,29 @@ services:
       TOWERCRANE_ENCRYPTION_KEY: ${TOWERCRANE_ENCRYPTION_KEY:-}
       FRONTEND_URL: http://localhost:3000
       WORKSPACE_DIR: /workspaces
+      # Every operation runs in its own sandbox container (see the runner service).
+      TOWERCRANE_RUNNER: docker
+      DOCKER_HOST: tcp://docker-proxy:2375
+      TOWERCRANE_RUNNER_IMAGE: towercrane-runner:latest
+      TOWERCRANE_RUNNER_NETWORK: towercrane-runner
+      # Limits of each sandbox (defaults shown).
+      # TOWERCRANE_RUNNER_MEMORY: 2g
+      # TOWERCRANE_RUNNER_CPUS: "2"
+      # TOWERCRANE_RUNNER_PIDS: "1024"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - workspaces:/workspaces
+    networks: [default, docker-api]
     depends_on:
       postgres:
         condition: service_healthy
       floci:
         condition: service_started
+      docker-proxy:
+        condition: service_started
+      runner:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   frontend:
@@ -75,6 +126,16 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+networks:
+  default:
+  # Backend <-> Docker proxy only; no internet, nothing else on it.
+  docker-api:
+    internal: true
+  # Sandboxes: internet (cloud APIs, provider registries, state backends)
+  # and Floci, but not the database, the backend or the Docker proxy.
+  runner:
+    name: towercrane-runner
 
 volumes:
   postgres_data:
