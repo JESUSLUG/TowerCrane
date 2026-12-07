@@ -26,6 +26,11 @@ E2E_EMAIL=admin@example.com E2E_PASSWORD='...' npm run e2e
 - `E2E_BASE_URL` changes the target (default `http://localhost:5173`).
 - `npm run e2e:report` opens the HTML report; failures keep a screenshot and a trace.
 
+## Screenshots
+
+`npm run screenshots` takes a dated set of screenshots of the interface for
+[docs/screenshots](../../docs/screenshots/README.md), with sensitive data covered. It only reads.
+
 ## What it changes
 
 The tests read everything, except `override.spec.ts`: it switches one group of the first project

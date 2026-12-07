@@ -10,7 +10,8 @@
     "lint": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "type-check": "tsc --noEmit",
     "e2e": "playwright test",
-    "e2e:report": "playwright show-report"
+    "e2e:report": "playwright show-report",
+    "screenshots": "SCREENSHOTS=1 playwright test screenshots --reporter=line"
   },
   "dependencies": {
     "@dagrejs/dagre": "^1.1.4",
