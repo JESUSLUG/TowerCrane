@@ -102,4 +102,4 @@ Built with Go, Gin, PostgreSQL, React, TypeScript and Tailwind; developed and te
 
 ## License
 
-MIT License
+[MIT](./LICENSE)
