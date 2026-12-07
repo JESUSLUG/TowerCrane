@@ -1,384 +1,81 @@
-# TowerCrane Architecture - Phase 4 Update
+# Architecture
 
-> **Note:** this document describes the early design and is partly outdated (for example, the data
-> model). For how TowerCrane works today (projects, manifests, rollouts, Jobs), see
-> [MANIFESTS.md](./MANIFESTS.md) and the [README](../README.md).
-
-
-## 🏗 System Architecture
+TowerCrane is one Go server (API, poller, rollout engine and Job scheduler), a PostgreSQL database and a
+React single-page app. Plans and applies run either as child processes of the server or, with
+`TOWERCRANE_RUNNER=docker`, in a throwaway container per operation ([RUNNER.md](./RUNNER.md)).
 
 ```
-┌────────────────────────────────────────────────────────────────┐
-│                        TowerCrane MVP                          │
-└────────────────────────────────────────────────────────────────┘
-
-FRONTEND LAYER
-┌─────────────────────────────────────────────────────────────┐
-│  React Application (TypeScript + Tailwind)                  │
-│                                                             │
-│  ┌─────────────┬──────────────┬─────────────────────────┐   │
-│  │ Login Page  │ Dashboard    │ Repositories Page       │   │
-│  │ OAuth2 Flow │ User Info    │ Connect/Disconnect     │   │
-│  │             │ Quick Stats  │ View Branches          │   │
-│  └─────────────┴──────────────┴─────────────────────────┘   │
-│                                                             │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │ Operations Page (NEW - Phase 4)                      │   │
-│  │  ├─ Control Panel (Plan, Apply, Destroy)           │   │
-│  │  ├─ Environment Selector                            │   │
-│  │  ├─ Working Directory Input                         │   │
-│  │  └─ Operations History with Details                │   │
-│  └──────────────────────────────────────────────────────┘   │
-│                                                             │
-│  State Management (Zustand)                               │
-│  ├─ authStore (user, token)                              │
-│  ├─ repositoryStore (repos, branches, files)             │
-│  └─ operationStore (NEW - operations, status)            │
-│                                                             │
-│  API Clients (Axios)                                      │
-│  ├─ authAPI                                              │
-│  ├─ repositoriesAPI                                      │
-│  └─ operationsAPI (NEW)                                 │
-│                                                             │
-│  Hooks                                                    │
-│  ├─ useAuth()                                            │
-│  ├─ useRepositories()                                    │
-│  └─ useOperations() (NEW)                               │
-└─────────────────────────────────────────────────────────────┘
-                              ↓ HTTPS/WebSocket
-                        (API Calls & Polling)
-┌─────────────────────────────────────────────────────────────┐
-│  Backend API (Go + Gin)                                     │
-│                                                             │
-│  ┌────────────────┬──────────────────┬──────────────────┐   │
-│  │ Auth Handler   │ Repository       │ Operations       │   │
-│  │                │ Handler          │ Handler (NEW)    │   │
-│  │ ├─ Login       │                  │                  │   │
-│  │ ├─ Callback    │ ├─ List          │ ├─ ExecutePlan  │   │
-│  │ ├─ Logout      │ ├─ Connect       │ ├─ ExecuteApply │   │
-│  │ └─ GetUser     │ ├─ GetBranches   │ ├─ ExecuteDestroy│  │
-│  │                │ └─ SyncData      │ ├─ GetOperation │   │
-│  │                │                  │ └─ ListOperations│  │
-│  └────────────────┴──────────────────┴──────────────────┘   │
-│                                                             │
-│  Middleware                                               │
-│  ├─ CORS                                                  │
-│  ├─ AuthMiddleware                                        │
-│  └─ Error Handling                                        │
-│                                                             │
-│  Database Layer (db package)                              │
-│  ├─ UserStore                                             │
-│  ├─ RepositoryStore                                       │
-│  └─ OperationStore (NEW)                                 │
-│                                                             │
-│  IaC Engine (NEW - Phase 4)                              │
-│  └─ Executor                                              │
-│     ├─ Plan()                                             │
-│     ├─ Apply()                                            │
-│     └─ Destroy()                                          │
-└─────────────────────────────────────────────────────────────┘
-                              ↓ SQL Queries
-┌─────────────────────────────────────────────────────────────┐
-│  PostgreSQL Database                                        │
-│                                                             │
-│  Tables:                                                  │
-│  ├─ users (id, github_id, login, email, avatar_url)      │
-│  ├─ repositories (id, user_id, github_id, clone_url...)   │
-│  ├─ repository_branches (id, repo_id, name, sha)          │
-│  ├─ repository_files (id, repo_id, path, content)         │
-│  └─ operations (NEW)                                      │
-│     ├─ id, repository_id, user_id                         │
-│     ├─ type, status, environment                          │
-│     ├─ working_dir, plan, log, error                      │
-│     └─ created_at, started_at, completed_at               │
-│                                                             │
-│  Indexes:                                                 │
-│  ├─ operations_repository_id                              │
-│  ├─ operations_user_id                                    │
-│  ├─ operations_status                                     │
-│  └─ operations_created_at                                 │
-└─────────────────────────────────────────────────────────────┘
-                              ↓ Execute IaC
-┌─────────────────────────────────────────────────────────────┐
-│  Infrastructure as Code                                     │
-│                                                             │
-│  Connected Repositories                                   │
-│  └─ User's Git Repos (GitHub)                             │
-│     ├─ Terraform/OpenTofu Code                            │
-│     ├─ environments/                                      │
-│     │  ├─ dev/                                            │
-│     │  │  ├─ main.tf                                      │
-│     │  │  ├─ variables.tf                                 │
-│     │  │  └─ terraform.tfvars                             │
-│     │  └─ prod/                                           │
-│     └─ modules/                                           │
-│        ├─ networking/                                     │
-│        ├─ compute/                                        │
-│        └─ database/                                       │
-│                                                             │
-│  IaC Tools                                                │
-│  └─ OpenTofu/Terraform                                    │
-│     ├─ Init State                                         │
-│     ├─ Plan Changes                                       │
-│     ├─ Apply Changes                                      │
-│     └─ Destroy Resources                                  │
-└─────────────────────────────────────────────────────────────┘
-                              ↓ Manage
-┌─────────────────────────────────────────────────────────────┐
-│  AWS / Cloud Provider (or Floci for testing)           │
-│                                                             │
-│  Resources Managed by IaC:                                │
-│  ├─ Networking (VPC, Subnets, Security Groups)            │
-│  ├─ Compute (EC2, Auto Scaling)                           │
-│  ├─ Storage (S3, EBS)                                     │
-│  ├─ Databases (RDS)                                       │
-│  └─ Other Services                                        │
-└─────────────────────────────────────────────────────────────┘
-
-External Services
-├─ GitHub OAuth
-├─ GitHub API (for repo management)
-├─ Git (clone/pull)
-└─ Cloud Provider APIs (AWS, GCP, Azure)
+            browser (React + TypeScript + Tailwind)
+                          │  REST /api/v1, JWT
+                          ▼
+  ┌──────────────────── Go server (Gin) ─────────────────────┐
+  │  poller ──► snapshots ──► project sync                   │
+  │               │                                          │
+  │               ▼                                          │       GitHub
+  │  affected apps ──► rollout engine ──► operations ────────┼──►  (App API, git clone)
+  │                          ▲               │               │
+  │  Job scheduler ──────────┘               ▼               │
+  │                               policy checks + runner ────┼──►  tofu / terraform /
+  │                                                          │     terragrunt
+  └───────────────────────────┬──────────────────────────────┘
+                              ▼
+                          PostgreSQL
 ```
 
-## 🔄 Request Flow - Execute Plan
+## From a merge to an apply
 
-```
-User clicks "Plan" in OperationsPage
-          ↓
-Frontend calls operationAPI.executePlan()
-          ↓
-POST /api/v1/repositories/:repo_id/operations/plan
-  Headers: Authorization: Bearer {jwt}
-  Body: { repository_id, environment, working_dir }
-          ↓
-Backend OperationHandler.ExecutePlan()
-  ├─ Validate JWT
-  ├─ Verify repository ownership
-  ├─ Create operation record (status: pending)
-  ├─ Return 202 Accepted with operation ID
-  └─ Spawn goroutine for async execution
-          ↓
-Async Goroutine:
-  ├─ Update status to "running"
-  ├─ Create IaC Executor
-  ├─ Execute: tofu init && tofu plan
-  ├─ Capture output/error
-  ├─ Store plan output
-  ├─ Update status to "success" or "failed"
-  └─ Log completion
-          ↓
-Frontend polls every 2 seconds:
-  GET /api/v1/operations/:operation_id
-          ↓
-Updates displayed in real-time:
-  pending → running → success
-```
+1. **Poll.** The poller asks GitHub for new default-branch commits every `TOWERCRANE_POLL_INTERVAL`
+   (3 minutes by default; **Refresh** does it on demand). Webhooks are supported but paused; both paths
+   deduplicate. (`internal/api/poller.go`)
+2. **Snapshot.** The files of the commit read (`.tf`, `.hcl` and `.towercrane/` YAML) are stored and every
+   page is built from that snapshot, so code and manifests always follow the same commit.
+   (`snapshots.go`)
+3. **Project sync.** A repository with a `project.yaml` (kind: Project) creates or updates its project:
+   name, manifests folder, code repositories and the cloud accounts it requests. (`projectsync.go`)
+4. **Affected Applications.** Each Application is compared with the commit where it last ended well. It is
+   planned when its manifest, Group or code (directories, modules, Terragrunt includes) changed, when it
+   never ended well, or when something it depends on is planned. The rest is "unchanged". (`affected.go`)
+5. **Rollout.** The rollout engine starts Applications in dependency order (`dependsOn`, then the rollout
+   order); if a dependency fails or is rejected, its dependents are skipped. (`rollout.go`)
+6. **Policy.** Before planning, the diff is checked against the Application's `editScope` (files and HCL
+   blocks, `internal/tfmap`). After planning, the real plan is checked again and `syncPolicy` decides per
+   change: apply, wait for a "yes", or reject. (`policy.go`)
+7. **Apply.** Confirming applies exactly the saved plan. Output is streamed into the operation log while it
+   runs. (`operations.go`, `livelog.go`)
 
-## 📊 Data Flow - Operations
+Jobs (`jobs.go`, `internal/schedule`) bring ephemeral Applications up and down on a cron schedule through the
+same operations; the merged Job is the authorization, so its runs need no "yes".
 
-```
-CREATE OPERATION
-  ├─ ID: UUID (generated)
-  ├─ RepositoryID: from request
-  ├─ UserID: from JWT
-  ├─ Type: "plan" | "apply" | "destroy"
-  ├─ Status: "pending"
-  ├─ Environment: "dev" | "prod"
-  ├─ WorkingDir: from request
-  ├─ Log: initial message
-  └─ CreatedAt: now()
+## Backend packages (`backend/internal`)
 
-INSERT INTO operations (...)
+| Package | Responsibility |
+|---|---|
+| `api` | HTTP handlers, poller, rollout engine, policy, Jobs, PR checks |
+| `manifest` | Parsing and validating Project, Application, Group and Job manifests |
+| `tfmap` | HCL parsing: resource map, edit scope and plan address matching |
+| `iac` | Runs `tofu` / `terraform` / `terragrunt`; `local` and `docker` runners |
+| `git` | Clones and updates workspaces, diffs between commits |
+| `githubapp` | GitHub App authentication and installation tokens |
+| `auth` | Email/password and GitHub sign-in, JWT sessions, roles |
+| `cloud` | Turns stored cloud accounts into the credentials a run receives |
+| `secrets` | AES-256-GCM encryption of stored credentials (`TOWERCRANE_ENCRYPTION_KEY`) |
+| `schedule` | Cron expressions for Jobs |
+| `harden` | Makes the server process non-dumpable so code run by plans can't read its memory |
+| `db` | PostgreSQL stores; tables are created on startup |
 
-ASYNC EXECUTION
-  ├─ Start: status → "running", started_at = now()
-  ├─ Execute: tofu init → tofu plan
-  ├─ Capture: output, errors
-  ├─ Update: 
-  │  ├─ log ← stdout
-  │  ├─ plan ← terraform output
-  │  └─ error ← stderr (if error)
-  └─ Complete: status → "success"/"failed", completed_at = now()
+## Security model
 
-POLLING
-  ├─ Frontend: GET /operations/:id every 2s
-  ├─ Response:
-  │  ├─ id, type, status, environment
-  │  ├─ created_at, started_at, completed_at
-  │  ├─ log, plan (if needed)
-  │  └─ error (if failed)
-  └─ Update UI with latest data
-```
+- **Merging is the approval.** The policy is what is on the default branch; who may change it is decided in
+  GitHub (branch protection, `CODEOWNERS`). TowerCrane reports how well each repository is protected.
+- **Credentials.** Cloud keys and GitHub tokens are encrypted at rest. Every run starts from an environment
+  with all cloud credential variables removed and receives only the account its Group is allowed to use.
+- **Untrusted code.** Plans execute repository code (providers, external data sources, `local-exec`). The
+  `docker` runner isolates each run in its own container; with the `local` runner the server process is at
+  least made non-dumpable.
+- **Sessions.** JWTs signed with `JWT_SECRET` (random, 32+ characters, required), valid for 24 hours. The
+  API only accepts browser requests from `FRONTEND_URL` and `TOWERCRANE_CORS_ORIGINS`.
 
-## 🔐 Security Architecture
+## Stack
 
-```
-AUTHENTICATION
-  GitHub OAuth2
-  ↓
-  Authorization Code → Backend
-  ↓
-  Backend exchanges for Access Token
-  ↓
-  Backend fetches user data from GitHub API
-  ↓
-  Backend validates org membership
-  ↓
-  JWT generated + stored in DB
-  ↓
-  JWT sent to frontend + localStorage
-
-AUTHORIZATION
-  Protected routes check JWT
-  ↓
-  Verify token signature
-  ↓
-  Check token expiration (24h)
-  ↓
-  Extract user_id from claims
-  ↓
-  Verify user can access resource
-  ↓
-  Allow/Deny request
-
-OPERATION SECURITY
-  ├─ Only authenticated users can execute
-  ├─ Only repo owner/org members can execute
-  ├─ All operations logged with user_id
-  ├─ Terraform runs in isolated directory
-  ├─ No secrets in logs/output
-  └─ Audit trail for compliance
-```
-
-## 🗄 Database Schema - Phase 4 Addition
-
-```sql
--- Existing tables
-users (id, github_id, login, email, avatar_url, org_name, created_at)
-repositories (id, user_id, github_id, name, full_name, clone_url, cloned_path, connected_at)
-repository_branches (id, repository_id, name, commit_sha, created_at)
-repository_files (id, repository_id, file_path, content, created_at, updated_at)
-
--- NEW in Phase 4
-operations (
-  id UUID PRIMARY KEY,
-  repository_id UUID NOT NULL REFERENCES repositories(id),
-  user_id UUID NOT NULL REFERENCES users(id),
-  type VARCHAR(50) NOT NULL,              -- 'plan', 'apply', 'destroy'
-  status VARCHAR(50) NOT NULL,            -- 'pending', 'running', 'success', 'failed'
-  environment VARCHAR(50) NOT NULL,       -- 'dev', 'prod', 'staging'
-  working_dir VARCHAR(255),               -- 'environments/dev'
-  plan TEXT,                              -- terraform plan output
-  log TEXT,                               -- operation log/stdout
-  error TEXT,                             -- error message if failed
-  created_at TIMESTAMP DEFAULT NOW(),
-  started_at TIMESTAMP,
-  completed_at TIMESTAMP,
-  created_by_user_id UUID                 -- audit trail
-)
-
--- Indexes for common queries
-CREATE INDEX idx_operations_repository_id ON operations(repository_id);
-CREATE INDEX idx_operations_user_id ON operations(user_id);
-CREATE INDEX idx_operations_status ON operations(status);
-CREATE INDEX idx_operations_created_at ON operations(created_at DESC);
-```
-
-## 🔄 Phase Progression
-
-```
-Phase 1: Project Setup ✅
-  └─ Base infrastructure, Docker, CI/CD
-
-Phase 2: Authentication ✅
-  └─ GitHub OAuth2, JWT, user management
-
-Phase 3: Git Integration ✅
-  └─ Repository sync, branch/file tracking
-
-Phase 4: Operations API ✅ (CURRENT)
-  └─ IaC execution, plan/apply/destroy, history
-
-Phase 5: State Management (TODO)
-  └─ Track infrastructure state, drift detection
-
-Phase 6: Dashboard Enhancements (TODO)
-  └─ Visualizations, real-time updates
-
-Phase 7: Advanced Features (TODO)
-  └─ Policies, cost estimation, webhooks
-
-Phase 8: Testing (TODO)
-  └─ Unit, integration, e2e tests
-
-Phase 9: Production Deployment (TODO)
-  └─ Scaling, monitoring, hardening
-```
-
-## 📦 Tech Stack Summary
-
-| Layer | Technology | Purpose |
-|-------|-----------|---------|
-| **Frontend** | React 18 | UI framework |
-| | TypeScript 5 | Type safety |
-| | Tailwind CSS | Styling |
-| | Zustand | State management |
-| | React Router | Navigation |
-| | Axios | HTTP client |
-| **Backend** | Go 1.21 | Server runtime |
-| | Gin Framework | Web framework |
-| | PostgreSQL 13 | Database |
-| | go-github | GitHub API |
-| | golang.org/x/oauth2 | OAuth2 |
-| | jsonwebtoken | JWT tokens |
-| **DevOps** | Docker | Containerization |
-| | Docker Compose | Orchestration |
-| | GitHub Actions | CI/CD |
-| **IaC** | OpenTofu/Terraform | Infrastructure code |
-| | Floci | AWS emulation |
-
-## 🚀 Deployment Architecture
-
-```
-Production Environment:
-┌─────────────────────────────────────────────┐
-│ Load Balancer (HTTPS)                       │
-└────────────┬────────────────────────────────┘
-             │
-    ┌────────┴──────────┐
-    │                   │
-┌───▼───────┐    ┌──────▼────┐
-│ Backend   │    │ Frontend   │
-│ Container │    │ Container  │
-│ (Replica) │    │ (Replica)  │
-└───┬───────┘    └──────┬────┘
-    │                   │
-    └────────┬──────────┘
-             │
-    ┌────────▼──────────┐
-    │  PostgreSQL       │
-    │  (Managed DB)     │
-    └───────────────────┘
-```
-
-## 📈 Performance Considerations
-
-- **Frontend Polling**: 2-second intervals (configurable)
-- **Database Queries**: Indexed for fast lookups
-- **Async Execution**: Non-blocking API responses
-- **Goroutines**: Per-operation execution in parallel
-- **Plan Caching**: Terraform state files cached locally
-- **Output Truncation**: Large outputs stored but paginated
-
-## 🔮 Future Enhancements
-
-- [ ] WebSocket instead of polling
-- [ ] Real-time log streaming
-- [ ] Cost impact calculation
-- [ ] Policy-as-Code validation
-- [ ] S3 backend for state files
-- [ ] Terraform module registry
-- [ ] GitOps workflows
-- [ ] Compliance scanning
+Go 1.26, Gin, PostgreSQL 16, go-github, HashiCorp HCL; React 18, TypeScript, Vite, Tailwind CSS, Zustand,
+React Router. End-to-end tests use Playwright (`frontend/e2e`).

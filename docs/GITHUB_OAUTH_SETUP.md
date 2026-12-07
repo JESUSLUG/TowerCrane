@@ -1,6 +1,8 @@
 # GitHub OAuth2 Setup Guide
 
-TowerCrane uses GitHub OAuth2 for authentication with organization membership validation.
+Optional: lets people sign in with their GitHub account instead of email and password. Only members of an
+organization where the TowerCrane GitHub App is installed (or the owner of a personal account it is installed
+on) can sign in this way.
 
 ## Steps to Configure GitHub OAuth
 
@@ -25,19 +27,14 @@ TowerCrane uses GitHub OAuth2 for authentication with organization membership va
 GITHUB_CLIENT_ID=your-github-oauth-app-id
 GITHUB_CLIENT_SECRET=your-github-oauth-app-secret
 GITHUB_REDIRECT_URI=http://localhost:8080/api/v1/auth/callback
-GITHUB_ORG=your-github-organization
 FRONTEND_URL=http://localhost:5173
 ```
 
-### 3. Organization Setup
+### 3. Organization access
 
-For TowerCrane to validate organization membership:
-
-1. Go to your GitHub organization settings
-2. Ensure the OAuth app is authorized for the organization
-3. Set `GITHUB_ORG` env variable to your organization name
-
-Users must be members of this organization to access TowerCrane.
+Membership is checked through the GitHub App's installations, so the App needs the **Members: read**
+organization permission ([GITHUB_APP_SETUP.md](./GITHUB_APP_SETUP.md)). `GITHUB_ORG` is a legacy setting:
+if set, members of that organization can also sign in.
 
 ## Development Workflow
 
@@ -48,7 +45,7 @@ Users must be members of this organization to access TowerCrane.
 cd backend
 cp .env.example .env
 # Edit .env with your GitHub OAuth credentials
-go run cmd/main.go
+go run ./cmd
 
 # Terminal 2: Frontend
 cd frontend
