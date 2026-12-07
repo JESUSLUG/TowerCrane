@@ -95,6 +95,7 @@ Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md)
 - [Runners (docker sandboxes)](./docs/RUNNER.md)
 - [Architecture](./docs/ARCHITECTURE.md)
 - [Screenshots](./docs/SCREENSHOTS.md)
+- [Contributing (branches, commits, code format)](./CONTRIBUTING.md)
 - [Documentation index](./docs/INDEX.md)
 
 Built with Go, Gin, PostgreSQL, React, TypeScript and Tailwind; developed and tested with
