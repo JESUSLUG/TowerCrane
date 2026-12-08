@@ -25,8 +25,8 @@ React single-page app. Plans and applies run either as child processes of the se
 ## From a merge to an apply
 
 1. **Poll.** The poller asks GitHub for new default-branch commits every `TOWERCRANE_POLL_INTERVAL`
-   (3 minutes by default; **Refresh** does it on demand). Webhooks are supported but paused; both paths
-   deduplicate. (`internal/api/poller.go`)
+   (3 minutes by default; **Refresh** does it on demand). Webhooks are paused on purpose (see
+   [Design decisions](#design-decisions)); both paths deduplicate. (`internal/api/poller.go`)
 2. **Snapshot.** The files of the commit read (`.tf`, `.hcl` and `.towercrane/` YAML) are stored and every
    page is built from that snapshot, so code and manifests always follow the same commit.
    (`snapshots.go`)
@@ -72,8 +72,28 @@ same operations; the merged Job is the authorization, so its runs need no "yes".
 - **Untrusted code.** Plans execute repository code (providers, external data sources, `local-exec`). The
   `docker` runner isolates each run in its own container; with the `local` runner the server process is at
   least made non-dumpable.
+- **Known limit: the Docker proxy.** It filters Docker API endpoints, not container options, so a
+  compromised backend could create a privileged container that mounts the host. Details and mitigations
+  in [RUNNER.md](./RUNNER.md#known-limitations).
 - **Sessions.** JWTs signed with `JWT_SECRET` (random, 32+ characters, required), valid for 24 hours. The
   API only accepts browser requests from `FRONTEND_URL` and `TOWERCRANE_CORS_ORIGINS`.
+
+## Design decisions
+
+### Polling GitHub instead of webhooks
+
+For the MVP, TowerCrane polls GitHub for new default-branch commits every `TOWERCRANE_POLL_INTERVAL`
+(3 minutes by default, 30 seconds at least) instead of receiving webhooks. This is a deliberate choice:
+
+- **Why.** A self-hosted TowerCrane often runs where GitHub can't reach it (a laptop, a private network).
+  Polling needs no public URL, no relay and no webhook secret, and a missed delivery can't leave a merge
+  unnoticed.
+- **The cost.** A merge can wait up to one interval before its rollout starts (**Refresh** checks right
+  away), and every interval makes GitHub API calls for each connected repository, counted against the
+  GitHub App's rate limit. Fine for a handful of repositories; it won't scale to hundreds.
+- **Later.** The webhook endpoint (`/api/v1/webhooks/github`) is still in the code, paused and untested.
+  Turning it back on would make rollouts start immediately, with polling kept as the safety net (both
+  paths already deduplicate by commit).
 
 ## Stack
 
