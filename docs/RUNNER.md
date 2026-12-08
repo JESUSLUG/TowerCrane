@@ -61,9 +61,8 @@ The backend never gets the Docker socket. In `docker-compose.yml` it talks to
 on an internal network only the backend joins. The proxy allows the container, exec, image and network
 calls the runner makes, and refuses the rest of the Docker API: builds, swarm, secrets, volumes, system.
 
-**Know the limit.** The proxy filters API paths, not request bodies: someone who took over the backend
-could still ask Docker for a privileged container. For a host where that matters, run Docker in
-[rootless mode](https://docs.docker.com/engine/security/rootless/), or give the runner its own host.
+The proxy narrows what the backend can call, but it doesn't make container creation safe: see
+[Known limitations](#known-limitations).
 
 ### Settings
 
@@ -131,3 +130,31 @@ with repositories whose merges you trust.
 
 The binaries must be on the server's `PATH`; `TOWERCRANE_TOFU_BIN`, `TOWERCRANE_TERRAFORM_BIN` and
 `TOWERCRANE_TERRAGRUNT_BIN` override their paths.
+
+## Known limitations
+
+### The Docker proxy allows any container the backend asks for
+
+The runner needs to create containers, so the proxy allows `POST` on the container endpoints
+(`POST: 1`, `CONTAINERS: 1` in `docker-compose.yml`). docker-socket-proxy filters **API endpoints, not
+request bodies**: it can't tell the locked-down sandbox TowerCrane asks for from any other container.
+
+So if someone takes over the backend process (a bug in TowerCrane or one of its dependencies), they can
+ask Docker, through the proxy, for a container with `Privileged: true`, the host's `/` mounted
+(`Binds: ["/:/host"]`), or the host's PID and network namespaces. That is root on the Docker host.
+The sandbox restrictions described above apply to the containers TowerCrane *chooses* to create; they
+don't hold against a backend that is no longer TowerCrane's.
+
+This does **not** come from the code a plan runs: sandboxes are not on the proxy's network and never see
+the Docker API. It needs the backend itself to be compromised first.
+
+Status: known, not fixed. Until it is, for a host where it matters:
+
+- Run Docker in [rootless mode](https://docs.docker.com/engine/security/rootless/): a privileged
+  container then gets the rootless user's privileges, not the host's root.
+- Or give the runner its own host or VM, with nothing else on it worth taking.
+- Or put a Docker [authorization plugin](https://docs.docker.com/engine/extend/plugins_authorization/)
+  in front of the daemon that rejects privileged containers, host mounts and host namespaces.
+
+The intended fix is a proxy that understands container creation: it would accept only the runner
+image, the `towercrane.*` labels and the sandbox's own `HostConfig`, and reject everything else.

@@ -15,6 +15,7 @@ It is a work in progress and still changing often, so expect rough edges.
 3. **Connect the repositories** through the TowerCrane GitHub App.
 4. **Merge.** TowerCrane polls the default branches (every 3 minutes, or on **Refresh**) and starts a
    rollout: plan in dependency order, check the policy, then apply, wait for a "yes" or reject.
+   Polling instead of webhooks is deliberate for now: see [Known limitations](#known-limitations).
 
 ```yaml
 # .towercrane/vpc.yaml
@@ -53,7 +54,10 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 - **Isolated runs**: with `TOWERCRANE_RUNNER=docker`, every plan, apply and destroy runs in its own
   throwaway container (non-root, no capabilities, read-only root, resource limits, own network), removed when
   it ends. See [docs/RUNNER.md](./docs/RUNNER.md).
-- **Engines**: OpenTofu (default), Terraform and Terragrunt.
+- **Engines**: the goal is that you pick the engine: OpenTofu, Terraform, or Terragrunt on top of either
+  (`spec.source.engine`, and a `terragrunt.hcl` in the path). Today TowerCrane is developed and tested
+  continuously with **OpenTofu** and **[Floci](https://floci.io)**; Terraform and Terragrunt are wired in
+  but less exercised, and the docker runner image doesn't ship Terraform yet.
 - **Access**: email/password or GitHub sign-in; roles member, approver and admin; credentials encrypted at
   rest. Admin-only emergency mode is recorded as EMERGENCY.
 - **Web UI**: groups, Applications (logs, operations, manifest), resource map, team, integrations and a
@@ -61,7 +65,8 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 
 ## Quick start (local)
 
-Requires Go 1.26+, Node.js 20+, Docker, and `tofu` on the `PATH` (the default `local` runner).
+Requires Go 1.26+, Node.js 20+, Docker, and your engine's binary on the `PATH` (`tofu` by default;
+`terraform` or `terragrunt` if your Applications use them) for the default `local` runner.
 
 ```bash
 docker compose up -d postgres floci   # PostgreSQL + Floci (local AWS emulator on :4566)
@@ -89,6 +94,15 @@ On the first run the backend logs a one-time token to create the first admin at 
 
 Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md).
 
+## Known limitations
+
+- **Docker proxy.** With the docker runner, the backend reaches Docker through a proxy that filters API
+  endpoints, not container options. A compromised backend could ask for a privileged container that
+  mounts the host. See [docs/RUNNER.md](./docs/RUNNER.md#known-limitations) for the mitigations.
+- **Polling, not webhooks.** TowerCrane checks GitHub every 3 minutes (`TOWERCRANE_POLL_INTERVAL`) instead
+  of receiving webhooks, so it needs no public URL. The cost is up to one interval of delay after a merge
+  (**Refresh** skips it). The webhook endpoint exists but is paused and untested.
+
 ## Documentation
 
 - [Manifests reference](./docs/MANIFESTS.md)
@@ -97,7 +111,7 @@ Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md)
 - [Screenshots](./docs/SCREENSHOTS.md)
 - [Documentation index](./docs/INDEX.md)
 
-Built with Go, Gin, PostgreSQL, React, TypeScript and Tailwind; developed and tested with
+Built with Go, Gin, PostgreSQL, React, TypeScript and Tailwind; developed and tested continuously with
 [OpenTofu](https://opentofu.org) and [Floci](https://floci.io).
 
 ## License
