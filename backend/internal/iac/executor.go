@@ -35,6 +35,9 @@ type ExecutorConfig struct {
 	// Terragrunt runs the engine through Terragrunt (the working directory
 	// is a Terragrunt unit).
 	Terragrunt bool
+	// BackendConfig fills in the backend the code declares ("key=value",
+	// passed to init as -backend-config): the manifest's spec.state.
+	BackendConfig []string
 	// Log, when set, receives every command line and its output (stdout and
 	// stderr) as it runs, so the UI can show live logs.
 	Log io.Writer
@@ -166,7 +169,18 @@ func (e *Executor) init(s Session) (string, error) {
 		return "", nil
 	}
 	var out bytes.Buffer
-	if err := e.run(s, &out, &out, "init", "-input=false", "-no-color"); err != nil {
+	args := []string{"init", "-input=false", "-no-color"}
+	if len(e.config.BackendConfig) > 0 {
+		// -reconfigure: the local runner's clone keeps .terraform between
+		// operations, and another group's instance may have initialized it
+		// with other settings. It never migrates state (TowerCrane refuses a
+		// changed state location before getting here).
+		args = append(args, "-reconfigure")
+		for _, kv := range e.config.BackendConfig {
+			args = append(args, "-backend-config="+kv)
+		}
+	}
+	if err := e.run(s, &out, &out, args...); err != nil {
 		return out.String(), err
 	}
 	e.initialized = true

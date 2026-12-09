@@ -327,17 +327,26 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		oh.fail(operation, "", err.Error())
 		return
 	}
+	state, err := oh.prepareState(operation, ws)
+	if err != nil {
+		oh.fail(operation, "", err.Error())
+		return
+	}
+	for _, note := range state.Notes {
+		live.WriteLine(note)
+	}
 	executor := iac.NewExecutor(iac.ExecutorConfig{
-		RepoPath:    ws.CodePath,
-		Environment: operation.Environment,
-		WorkingDir:  operation.WorkingDir,
-		Env:         env,
-		PlanFile:    planFilePath(operation.ID),
-		Engine:      dec.App.EngineName(),
-		Terragrunt:  isTerragrunt(dec.Files, dec.App),
-		Log:         live,
-		Runner:      oh.runner,
-		ID:          operation.ID,
+		RepoPath:      ws.CodePath,
+		Environment:   operation.Environment,
+		WorkingDir:    operation.WorkingDir,
+		Env:           env,
+		PlanFile:      planFilePath(operation.ID),
+		Engine:        dec.App.EngineName(),
+		Terragrunt:    isTerragrunt(dec.Files, dec.App),
+		BackendConfig: state.BackendConfig,
+		Log:           live,
+		Runner:        oh.runner,
+		ID:            operation.ID,
 	})
 	defer executor.Close()
 	if err := executor.CheckBinaries(); err != nil {
@@ -561,10 +570,20 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	}
 
 	app := ws.App
+	apply.Emergency = plan.Emergency
+	state, err := oh.prepareState(apply, ws)
+	if err != nil {
+		removePlanFile(plan.PlanFile)
+		oh.fail(apply, "", err.Error())
+		return
+	}
+	for _, note := range state.Notes {
+		live.WriteLine(note)
+	}
 	executor := iac.NewExecutor(iac.ExecutorConfig{
 		RepoPath: ws.CodePath, Environment: apply.Environment, WorkingDir: apply.WorkingDir, Env: env,
-		Engine: app.EngineName(), Terragrunt: isTerragrunt(ws.Files, app), Log: live,
-		Runner: oh.runner, ID: apply.ID,
+		Engine: app.EngineName(), Terragrunt: isTerragrunt(ws.Files, app), BackendConfig: state.BackendConfig,
+		Log: live, Runner: oh.runner, ID: apply.ID,
 	})
 	defer executor.Close()
 	if !plan.Emergency {

@@ -39,6 +39,10 @@ type Operation struct {
 	PlanSHA256 string `json:"-"`
 	// Applies created from a confirmed plan point back to it.
 	SourcePlanID string `json:"source_plan_id,omitempty"`
+	// StateLocation is where the operation's state was (manifest.State
+	// Location, or "code:<backend>" / "local" without spec.state), so
+	// TowerCrane notices when an Application's state moves.
+	StateLocation string `json:"state_location,omitempty"`
 
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at,omitempty"`
@@ -97,6 +101,7 @@ func (os *OperationStore) CreateTables() error {
 		// Instance names (app@group) can be longer than 63 characters.
 		`ALTER TABLE operations ALTER COLUMN application TYPE VARCHAR(255)`,
 		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS source_commit_sha VARCHAR(40)`,
+		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS state_location TEXT`,
 		`CREATE INDEX IF NOT EXISTS idx_operations_application ON operations(repository_id, application)`,
 	} {
 		if _, err := os.db.Exec(m); err != nil {
@@ -110,14 +115,14 @@ const operationColumns = `id, repository_id, user_id, type, status, environment,
 	COALESCE(commit_sha, ''), COALESCE(plan, ''), COALESCE(log, ''), COALESCE(error, ''),
 	emergency, has_changes, awaiting_confirmation, COALESCE(policy_note, ''), COALESCE(plan_file, ''),
 	COALESCE(source_plan_id::text, ''), created_at, started_at, completed_at,
-	COALESCE(source_commit_sha, COALESCE(commit_sha, '')), COALESCE(plan_sha256, '')`
+	COALESCE(source_commit_sha, COALESCE(commit_sha, '')), COALESCE(plan_sha256, ''), COALESCE(state_location, '')`
 
 func scanOperation(row interface{ Scan(...any) error }) (*Operation, error) {
 	op := &Operation{}
 	err := row.Scan(&op.ID, &op.RepositoryID, &op.UserID, &op.Type, &op.Status, &op.Environment, &op.Application, &op.WorkingDir,
 		&op.CommitSHA, &op.Plan, &op.Log, &op.Error,
 		&op.Emergency, &op.HasChanges, &op.AwaitingConfirmation, &op.PolicyNote, &op.PlanFile,
-		&op.SourcePlanID, &op.CreatedAt, &op.StartedAt, &op.CompletedAt, &op.SourceCommitSHA, &op.PlanSHA256)
+		&op.SourcePlanID, &op.CreatedAt, &op.StartedAt, &op.CompletedAt, &op.SourceCommitSHA, &op.PlanSHA256, &op.StateLocation)
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +217,12 @@ func (os *OperationStore) UpdateCommit(id, sha string) error {
 }
 
 // UpdateSourceCommit records the commit of the Application's code.
+// SetStateLocation records where an operation's state is.
+func (os *OperationStore) SetStateLocation(id, location string) error {
+	_, err := os.db.Exec(`UPDATE operations SET state_location = $1 WHERE id = $2`, location, id)
+	return err
+}
+
 func (os *OperationStore) UpdateSourceCommit(id, sha string) error {
 	_, err := os.db.Exec(`UPDATE operations SET source_commit_sha = $1 WHERE id = $2`, sha, id)
 	return err

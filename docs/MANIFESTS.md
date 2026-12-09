@@ -222,7 +222,8 @@ subfolder of it.
 
 ## Groups and cloud accounts
 
-A **Group** says where Applications are applied: its cloud account, and the groups it comes after.
+A **Group** says where Applications are applied: its cloud account, where their state goes, and the
+groups it comes after.
 Group manifests live in `.towercrane/` too (any file, `.towercrane/groups/` by convention):
 
 ```yaml
@@ -234,6 +235,12 @@ spec:
   cloudAccount: aws-prod            # declared in project.yaml (spec.cloudAccounts)
   after: [sandbox]                  # promotion: prod starts once sandbox applied cleanly
   description: Production
+  state:                            # where its instances keep their state, see "State" below
+    backend: s3
+    config:
+      bucket: acme-tfstate-prod
+      region: us-east-1
+      use_lockfile: true
 ```
 
 An Application lists its groups and TowerCrane runs **one instance per group**, named
@@ -273,9 +280,10 @@ who, when and why, shown in the project's alerts (the bell) and at the top of ev
 uses it (`⚠ EMERGENCY cloud account override ...`). It ends when an admin goes back, or by itself as
 soon as the group's manifest names a different account: the manifest is the truth again.
 
-**State per group.** When it runs an instance, TowerCrane sets `TOWERCRANE_GROUP`,
-`TOWERCRANE_APPLICATION`, `TOWERCRANE_INSTANCE` and `TOWERCRANE_CLOUD_ACCOUNT`. Shared code applied in
-several groups must keep one state per group, e.g. in Terragrunt:
+**State per group.** Every instance needs its own state. Set `spec.state` on the Group (see
+[State](#state)); for Terragrunt units, key `remote_state` by group instead, with the
+`TOWERCRANE_GROUP` TowerCrane sets (along with `TOWERCRANE_APPLICATION`, `TOWERCRANE_INSTANCE` and
+`TOWERCRANE_CLOUD_ACCOUNT`):
 
 ```hcl
 remote_state {
@@ -290,6 +298,88 @@ its `after`. If one of them fails or is rejected, the later group is skipped.
 
 **Groups are policy.** Changing a group (e.g. its cloud account) changes where every one of its
 Applications is applied: protect `.towercrane/groups/` like the rest of `.towercrane/`.
+
+## State
+
+TowerCrane doesn't store Terraform/OpenTofu state. The **code declares the backend**, with its location
+left out, and the **manifest says where** the state of each instance goes:
+
+```hcl
+# network/vpc/backend.tf
+terraform {
+  backend "s3" {}        # TowerCrane fills in bucket, key... per instance
+}
+```
+
+```yaml
+# .towercrane/groups/prod.yaml (spec)
+state:
+  backend: s3                       # must match the backend block in the code
+  config:                           # passed to init as -backend-config=<name>=<value>
+    bucket: acme-tfstate-prod
+    region: us-east-1
+    use_lockfile: true
+    key: "{project}/{group}/{app}/terraform.tfstate"   # optional: the s3 default
+```
+
+- `spec.state` on a **Group** applies to all its instances; an **Application** can set its own
+  `spec.state`, which wins (e.g. for a state that already lives under another key). An Application
+  without groups sets it there.
+- Leave `key` out and every instance gets its own state from the default template. Set it only for
+  another layout (`key: "{group}/network/{app}.tfstate"`, e.g. states that already exist) or to share
+  a state on purpose (below).
+- Values may use `{project}`, `{repo}` (the code repository), `{group}`, `{app}` and `{instance}`.
+  Without groups, a `{group}/` path segment is dropped.
+- Values are strings, numbers or booleans (nested settings such as `assume_role { }` aren't supported
+  yet). Credentials are refused (`access_key`, `secret_key`, `token`...): the manifest is in git and
+  every `init` is in the operation log; the cloud account provides them.
+- The backend block must be in a `.tf` file of the root module (an `override.tf` / `*_override.tf`
+  replaces it, as in Terraform). TowerCrane doesn't read `.tf.json` files.
+- `{project}` is the project's name (the repository's name for a repository connected without a
+  project). Renaming the project changes the default key, so TowerCrane sees the state as moved (see
+  below).
+- `state` is part of the Group's (or Application's) manifest, so changing where state goes is a
+  policy change like any other.
+- **Terragrunt** units keep using their `remote_state`; `spec.state` on one is an error.
+- With an emulator such as Floci, add what its S3 needs, e.g. `use_path_style: true`,
+  `skip_credentials_validation: true` and `skip_requesting_account_id: true`. The endpoint comes from
+  the cloud account.
+
+**Sharing a state on purpose.** Whether instances share a state is your decision; TowerCrane only
+makes sure it is written down. Add `shared: true` to the state of **every** instance that shares it:
+
+```yaml
+# both groups/sandbox.yaml and groups/prod.yaml (spec)
+state:
+  backend: s3
+  shared: true
+  config:
+    bucket: acme-tfstate
+    key: vpc.tfstate           # fixed: every instance lands here
+```
+
+For a state the code sets (a backend fixed in the code, or local state), put `state: {shared: true}`
+alone on the Applications or Groups; on an Application it keeps its group's `spec.state` and only
+allows sharing it. Every operation of a shared state says so in its log
+(`State shared on purpose (spec.state.shared) with vpc@sandbox`).
+
+**What TowerCrane refuses**, before running anything:
+
+| Situation | Why |
+|---|---|
+| `spec.state` but no `backend` block (or another type) in the code | The settings would have nowhere to go |
+| An empty `backend "s3" {}` in the code but no `spec.state` | Nothing would say where the state goes |
+| Two instances resolving to the same state (e.g. a fixed `key` in a Group used by one Application in two groups) | They would overwrite each other; reported when the manifests are loaded. Allowed with `shared: true` on all of them |
+| One directory run by several instances (an Application in several groups) on **local state**, or on a backend **fixed in the code**, without `spec.state` | They would share one state. Allowed with `state: {shared: true}` on all of them |
+| An instance whose state **moved** since its last apply | It would start from an empty state and plan to create everything again |
+
+When an instance's state has to move: migrate it yourself (`tofu init -migrate-state`), then an admin
+runs an **emergency apply**, which accepts the new location. Adding `spec.state` to an instance whose
+backend was fully written in the code counts as a move too, even if it points to the same place.
+
+An instance alone in its directory, without a backend, still runs on **local state** (a file in
+TowerCrane's clone of the repository on the server), with a warning in the operation log: it isn't
+shared or backed up, so use it only to try things out.
 
 ## Diagrams (switched off)
 
