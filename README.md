@@ -48,7 +48,10 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
   rejected by default) and `editScope` limits which files and HCL blocks an Application may change, checked
   on the diff and again on the real plan. The first apply always waits for a "yes".
 - **Groups and promotion**: one instance per group (`vpc@sandbox`, `vpc@prod`), each with its own cloud
-  account, history and approvals; `dependsOn` and `after:` set the order.
+  account, state, history and approvals; `dependsOn` and `after:` set the order.
+- **State where you say**: the code declares an empty backend (`backend "s3" {}`) and the Group says
+  where each instance's state goes; TowerCrane refuses anything that would make two instances share
+  one state.
 - **Rollouts**: only what a commit affects is planned; confirming applies exactly the saved plan.
 - **Jobs**: ephemeral Applications brought up and destroyed on a schedule.
 - **Isolated runs**: with `TOWERCRANE_RUNNER=docker`, every plan, apply and destroy runs in its own

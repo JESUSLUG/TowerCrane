@@ -131,3 +131,25 @@ func TestDockerConfigFromEnv(t *testing.T) {
 		t.Fatal("negative CPUs must be refused")
 	}
 }
+
+func TestInitFillsInTheBackend(t *testing.T) {
+	fakeTofu(t)
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "env"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var live bytes.Buffer
+	e := NewExecutor(ExecutorConfig{
+		RepoPath: repo, WorkingDir: "env", PlanFile: filepath.Join(t.TempDir(), "p"), Log: &live,
+		BackendConfig: []string{"bucket=acme", "key=prod/vpc/terraform.tfstate"},
+		Runner:        &LocalRunner{BaseEnv: func() []string { return []string{"PATH=" + os.Getenv("PATH")} }},
+	})
+	defer e.Close()
+	if _, err := e.Plan(); err != nil {
+		t.Fatal(err)
+	}
+	want := "tofu init -input=false -no-color -reconfigure -backend-config=bucket=acme -backend-config=key=prod/vpc/terraform.tfstate"
+	if !strings.Contains(live.String(), want) {
+		t.Fatalf("init call not found:\n%s", live.String())
+	}
+}
