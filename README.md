@@ -45,8 +45,8 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 ## Features
 
 - **Policy as code**: `syncPolicy` decides per change (`auto`, `manual`, `reject`) and `editScope` limits which files and HCL blocks an Application may change, checked
-  on the diff and again on the real plan. The first apply always waits for a "yes". What is removed from
-  git is destroyed (resources and whole Applications), unless a rule declared beforehand says otherwise.
+  on the diff and again on the real plan. The first apply always waits for a "yes". Code removed from git is
+  destroyed as the policy says; a removed manifest only stops managing its Application (its resources stay).
 - **Groups and promotion**: one instance per group (`vpc@sandbox`, `vpc@prod`), each with its own cloud
   account, state, history and approvals; `dependsOn` and `after:` set the order.
 - **State where you say**: the code declares an empty backend (`backend "s3" {}`) and the Group says

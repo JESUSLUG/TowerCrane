@@ -36,9 +36,9 @@ const (
 	ItemSkipped     = "skipped"      // a dependency didn't succeed
 	ItemSuperseded  = "superseded"   // a newer commit started a new rollout
 	ItemUnchanged   = "unchanged"    // not planned: none of its files changed
-	// ItemDestroyed: done, an Application removed from the manifests was
-	// destroyed. Not where it "ended well" (LastSettled): if its manifest
-	// comes back, it is planned again from scratch.
+	// ItemDestroyed: done, an Application whose code was deleted was
+	// destroyed. Not where it "ended well" (LastSettled): if its code comes
+	// back, it is planned again from scratch.
 	ItemDestroyed = "destroyed"
 )
 
@@ -69,8 +69,9 @@ type RolloutItem struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 	// SourceSHA: commit of the item's code when the rollout started.
 	SourceSHA string `json:"source_sha,omitempty"`
-	// Prune: the Application's manifest was removed, so this item plans to
-	// destroy it (with its last applied manifest and code).
+	// Prune: the Application's code was deleted (nothing left in
+	// source.path), so this item plans to destroy it with the code of its
+	// last apply.
 	Prune bool `json:"prune"`
 }
 

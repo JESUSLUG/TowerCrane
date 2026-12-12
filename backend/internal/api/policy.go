@@ -59,7 +59,7 @@ type appDecision struct {
 	App *manifest.Application
 	// Onboarding: the Application was never applied by TowerCrane.
 	Onboarding bool
-	// Prune: destroying a removed Application (see prune.go).
+	// Prune: destroying an Application whose code is gone (see prune.go).
 	Prune bool
 	Violations     []tfmap.Violation
 	// Files holds the repository's .tf files and manifests at the commit.
@@ -122,9 +122,27 @@ func (oh *OperationHandler) evaluateApp(repoID string, ws *appWorkspace) (*appDe
 	app, localPath, sha, newFiles := ws.App, ws.CodePath, ws.CodeSHA, ws.Files
 	dec := &appDecision{App: app, Files: newFiles}
 	if ws.Prune {
-		// Its code is not changing: it is the last applied commit, and the
-		// whole of it goes away. Only the syncPolicy rules decide.
+		// The deletion of its files is a code change like any other: the
+		// editScope must allow it. The plan (a destroy) then goes through
+		// the syncPolicy rules.
 		dec.Prune = true
+		diffs, err := git.DiffFiles(localPath, sha, ws.HeadCodeSHA)
+		if err != nil {
+			return nil, err
+		}
+		headCode, err := readRepoFiles(localPath, ws.HeadCodeSHA)
+		if err != nil {
+			return nil, err
+		}
+		oldCode, err := readRepoFiles(localPath, sha)
+		if err != nil {
+			return nil, err
+		}
+		changed := make([]string, len(diffs))
+		for i, d := range diffs {
+			changed[i] = d.Path
+		}
+		dec.Violations = tfmap.DiffGate(app, oldCode, mergeProjectFiles(newFiles, headCode, oh.projects.Layout(repoID)), changed)
 		return dec, nil
 	}
 

@@ -180,8 +180,8 @@ export function RolloutPanel({
                         </Link>
                         <StatusBadge {...rolloutItemStatus[item.status]} />
                         {item.prune && (
-                          <Badge tone="neutral" title="Its manifest was removed: TowerCrane destroys it as its last applied manifest says">
-                            Removed
+                          <Badge tone="neutral" title="Its code was deleted: TowerCrane destroys it with the code of its last apply, as its syncPolicy says">
+                            Code deleted
                           </Badge>
                         )}
                         {item.paused && <Badge tone="attention">Paused</Badge>}

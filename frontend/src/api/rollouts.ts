@@ -21,7 +21,7 @@ export type RolloutItemStatus =
   | 'superseded'
   /** Not planned: none of its files changed since it was last applied. */
   | 'unchanged'
-  /** Removed from the manifests and destroyed. */
+  /** Its code was deleted and it was destroyed. */
   | 'destroyed'
 
 export interface RolloutItem {
@@ -35,7 +35,7 @@ export interface RolloutItem {
   apply_op_id?: string
   message?: string
   updated_at: string
-  /** Removed from the manifests: this item destroys it (with its last applied manifest). */
+  /** Its code was deleted: this item destroys it (with the code of its last apply). */
   prune: boolean
 }
 

@@ -1,66 +1,64 @@
 package api
 
 import (
-	"strings"
+	"sort"
 	"testing"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 )
 
-func TestPruneBlocker(t *testing.T) {
-	app := func(name, path, repo string) string {
-		m := "apiVersion: towercrane.io/v1alpha1\nkind: Application\nmetadata:\n  name: " + name + "\nspec:\n  source:\n    path: " + path + "\n"
-		if repo != "" {
-			m += "    repo: " + repo + "\n"
-		}
-		return m
+func TestCodeIsGone(t *testing.T) {
+	app := func(p string) *manifest.Application {
+		a := &manifest.Application{}
+		a.Spec.Source.Path = p
+		return a
 	}
-	old := manifest.Load(map[string]string{".towercrane/web.yaml": app("web", "us-east-1/web", "acme/apps")}).ByName("web")
-	if old == nil {
-		t.Fatal("old manifest not loaded")
+	files := map[string]string{
+		"us-east-1/web/terragrunt.hcl":    "",
+		"us-east-1/webapp/terragrunt.hcl": "",
+		"us-east-1/vpc/notes.yaml":        "", // YAML is not code
+		"modules/web/main.tf":             "",
 	}
 	cases := []struct {
-		name string
-		head map[string]string
-		want string // "" = may be destroyed; otherwise part of the reason
+		path string
+		gone bool
 	}{
-		{"removed", map[string]string{".towercrane/vpc.yaml": app("vpc", "us-east-1/vpc", "acme/infra")}, ""},
-		{"nothing left: like Argo's allowEmpty false", map[string]string{}, "no Application"},
-		{"back in the manifests", map[string]string{".towercrane/web.yaml": app("web", "us-east-1/web", "acme/apps")}, "again"},
-		{"renamed: same code", map[string]string{".towercrane/site.yaml": app("site", "us-east-1/web", "acme/apps")}, "same code"},
-		{"same path in another repo", map[string]string{".towercrane/site.yaml": app("site", "us-east-1/web", "acme/other")}, ""},
-		{"an invalid manifest", map[string]string{".towercrane/broken.yaml": "kind: ["}, "invalid"},
-	}
-	groups := func(names ...string) map[string]string {
-		files := map[string]string{}
-		for _, g := range names {
-			files[".towercrane/groups/"+g+".yaml"] = "apiVersion: towercrane.io/v1alpha1\nkind: Group\nmetadata:\n  name: " + g + "\nspec:\n  cloudAccount: aws\n"
-		}
-		return files
-	}
-	shared := func(list string) map[string]string {
-		files := groups("sandbox", "prod")
-		files[".towercrane/web.yaml"] = "apiVersion: towercrane.io/v1alpha1\nkind: Application\nmetadata:\n  name: web\nspec:\n  groups: [" + list + "]\n  source:\n    path: web\n"
-		return files
-	}
-	prod := manifest.Load(shared("sandbox, prod")).ByName("web@prod")
-	if prod == nil {
-		t.Fatal("web@prod not loaded")
-	}
-	if why := pruneBlocker(manifest.Load(shared("sandbox")), prod, "acme/cfg"); why != "" {
-		t.Errorf("removing prod from spec.groups destroys web@prod (sandbox has its own state), got %q", why)
-	}
-	renamed := shared("prod")
-	renamed[".towercrane/web.yaml"] = strings.Replace(renamed[".towercrane/web.yaml"], "name: web", "name: site", 1)
-	if why := pruneBlocker(manifest.Load(renamed), prod, "acme/cfg"); !strings.Contains(why, "same code") {
-		t.Errorf("renamed in the same group: must not be destroyed, got %q", why)
+		{"us-east-1/web", false},
+		{"./us-east-1/web/", false},
+		{"us-east-1/we", true}, // a prefix of another directory doesn't count
+		{"us-east-1/vpc", true},
+		{"us-east-1/db", true},
+		{"", false}, // the repository root never counts as gone
+		{".", false},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := pruneBlocker(manifest.Load(c.head), old, "acme/cfg")
-			if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
-				t.Errorf("pruneBlocker = %q, want %q", got, c.want)
-			}
-		})
+		if got := codeIsGone(app(c.path), files); got != c.gone {
+			t.Errorf("codeIsGone(%q) = %v, want %v", c.path, got, c.gone)
+		}
+	}
+}
+
+func TestPruneDepsReverseTheApplyOrder(t *testing.T) {
+	mk := func(name string, deps ...string) *manifest.Application {
+		a := &manifest.Application{}
+		a.Metadata.Name = name
+		a.Spec.SyncPolicy.DependsOn = deps
+		return a
+	}
+	pruned := map[string]*manifest.Application{
+		"vpc": mk("vpc"),
+		"web": mk("web", "vpc", "ecr"), // ecr stays: it doesn't hold anything back
+		"dns": mk("dns", "web"),
+	}
+	got := pruneDeps("vpc", pruned)
+	sort.Strings(got)
+	if len(got) != 1 || got[0] != "web" {
+		t.Errorf("vpc is destroyed after web, got %v", got)
+	}
+	if got := pruneDeps("web", pruned); len(got) != 1 || got[0] != "dns" {
+		t.Errorf("web is destroyed after dns, got %v", got)
+	}
+	if got := pruneDeps("dns", pruned); len(got) != 0 {
+		t.Errorf("nothing removed depends on dns, got %v", got)
 	}
 }

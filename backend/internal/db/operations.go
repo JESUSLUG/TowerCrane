@@ -43,9 +43,9 @@ type Operation struct {
 	// Location, or "code:<backend>" / "local" without spec.state), so
 	// TowerCrane notices when an Application's state moves.
 	StateLocation string `json:"state_location,omitempty"`
-	// Prune marks the plan (and its destroy) of an Application whose
-	// manifest was removed: it runs with the manifest and code of its last
-	// apply, and plans to destroy everything.
+	// Prune marks the plan (and its destroy) of an Application whose code
+	// was deleted: it runs with the current manifest and the code of its
+	// last apply, and plans to destroy everything.
 	Prune bool `json:"prune"`
 
 	CreatedAt   time.Time  `json:"created_at"`

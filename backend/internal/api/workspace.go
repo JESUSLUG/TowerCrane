@@ -25,8 +25,11 @@ type appWorkspace struct {
 	CodeSHA   string
 	// Files: the code's .tf/.hcl files plus the configuration's manifests.
 	Files map[string]string
-	// Prune: a removed Application, at its last apply (see prune.go).
-	Prune  bool
+	// Prune: an Application whose code is gone, with its code at the last
+	// apply (CodeSHA) and the current manifests (see prune.go). HeadCodeSHA
+	// is the code's current commit, where its files are gone.
+	Prune       bool
+	HeadCodeSHA string
 	unlock func()
 }
 

@@ -57,11 +57,11 @@ func (e *RolloutEngine) lock(rolloutID string) func() {
 //
 // codeHeads maps each Application to its code's commit (see appInputs).
 //
-// prunes are Applications removed from the manifests: they come last and
-// are destroyed (see prune.go).
+// prunes are the Applications whose code is gone: their item plans a
+// destroy instead (see prune.go).
 func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manifest.Application,
-	reasons map[string]planReason, codeHeads map[string]string, prunes []pruneItem) {
-	if len(apps) == 0 && len(prunes) == 0 {
+	reasons map[string]planReason, codeHeads map[string]string, prunes map[string]pruneItem) {
+	if len(apps) == 0 {
 		return
 	}
 	byName := map[string]*manifest.Application{}
@@ -79,18 +79,11 @@ func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manif
 		if reasons != nil && reasons[name] == "" {
 			it.Status, it.Message = db.ItemUnchanged, "Not planned: none of its files changed since it was last applied"
 		}
+		if p, ok := prunes[name]; ok {
+			it.Prune, it.DependsOn, it.SourceSHA = p.Destroy, p.DependsOn, p.SourceSHA
+			it.Status, it.Message = p.Status, p.Message
+		}
 		r.Items = append(r.Items, it)
-	}
-	for _, p := range prunes {
-		r.Items = append(r.Items, &db.RolloutItem{
-			Application: p.Name,
-			Position:    len(r.Items),
-			DependsOn:   p.DependsOn,
-			SourceSHA:   p.SourceSHA,
-			Prune:       true,
-			Status:      p.Status,
-			Message:     p.Message,
-		})
 	}
 	if err := e.store.Create(r); err != nil {
 		log.Printf("rollout: %s: failed to create rollout for %s: %v", repo.FullName, short(sha), err)
@@ -230,7 +223,7 @@ func (e *RolloutEngine) startItem(repo *models.Repository, r *db.Rollout, it *db
 		Log:          fmt.Sprintf("Rollout of %s (position %d)", short(r.CommitSHA), it.Position+1),
 	}
 	if it.Prune {
-		plan.Log = fmt.Sprintf("Rollout of %s (position %d): removed from the manifests, planning its destroy", short(r.CommitSHA), it.Position+1)
+		plan.Log = fmt.Sprintf("Rollout of %s (position %d): its code was deleted, planning its destroy", short(r.CommitSHA), it.Position+1)
 	}
 	if err := e.ops.operationStore.Create(plan); err != nil {
 		it.Status, it.Message = db.ItemFailed, "Failed to create the plan: "+err.Error()

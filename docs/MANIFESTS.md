@@ -103,38 +103,47 @@ The **first apply** of an Application ("onboarding") has nothing to compare agai
 scope is skipped, the plan guard still applies, and it always waits for an approver's "yes",
 even with `apply: auto`.
 
-### Removing an Application
+### Removing things: code vs. manifests
 
-Removing an Application's manifest (or one of its groups from `spec.groups`) destroys it. The next
-rollout gets a **Removed** item for every instance that is applied and no longer declared. It comes after
-the others, and removed instances that depended on it go first. TowerCrane plans `destroy` with the manifest and
-the code of its **last apply** (the files may be gone from the current commit), and that manifest's
-`syncPolicy` decides as for any plan:
+The two layers mean different things, so removing them does different things:
+
+| You remove | It means | TowerCrane |
+|---|---|---|
+| Resources from the code (a `.tf` file, a block) | "this must not exist" | Plans their deletes; the `syncPolicy` decides as for any change |
+| The whole unit (nothing left in `source.path`), manifest still there | "nothing must exist here" | Plans a **destroy** of the Application (see below) |
+| The manifest (or a group from `spec.groups`) | "stop managing it" | **Orphans** it: nothing is destroyed, its resources stay in the cloud and the project's alerts list it |
+
+Orphaning works like Argo CD without the resources finalizer, Crossplane's `deletionPolicy: Orphan` or
+Terraform's `removed { lifecycle { destroy = false } }`. Reorganizing manifests (renaming, moving to another
+group) never touches the cloud. To destroy an orphaned Application, restore its manifest and delete its
+code.
+
+When an applied Application's code is gone, the rollout's item for it is marked **Code deleted**. Its
+destroy runs with the **current manifest** and the **code of its last apply**. Only that code knows what
+exists, so TowerCrane checks it out. The policy is the usual one:
+
+- `editScope` must allow deleting those files (`all: true`, or rules covering them);
+- the destroy plan goes through `syncPolicy`: with `apply: auto` and no rule about delete it is destroyed
+  right away, and a rule decides otherwise:
 
 ```yaml
 syncPolicy:
-  apply: auto            # removed -> destroyed without asking
+  apply: auto
   rules:
     - when:
         actions: [delete]
-      apply: manual      # removed -> the destroy waits for a "yes" (reject: it is kept)
+      apply: manual      # the destroy waits for a "yes" (reject: it is kept)
 ```
 
-The rule must be merged **before** the manifest is removed: a removed manifest says nothing any more.
-Confirming applies exactly that destroy plan. A rejected destroy leaves the resources in the cloud. Later
-rollouts show it as rejected without planning again, and "Retry" plans it again. If the Application comes
-back, it starts over with a first apply.
+The rule can come in the same pull request: it is the current manifest. Removed units that depended on
+another removed unit are destroyed first. A rejected destroy leaves the resources in the cloud. Later
+rollouts show it as rejected without planning again, and "Retry" plans it again. If the code comes back,
+the Application starts over with a first apply.
 
-TowerCrane does not destroy (and logs why) when it can't be sure the Application is gone:
-
-- a manifest of the new commit is invalid (it may still be declared there);
-- the new commit declares no Application at all (like Argo CD's `allowEmpty: false`: more likely a moved
-  manifests folder than a decision);
-- another Application of the same group (or without groups) uses the same code (same repository and
-  `source.path`): a rename. Destroying would remove what the new one manages. Destroy the old instance
-  by hand if it really is gone (the destroy button or an emergency destroy). Instances of other groups
-  don't count: each group has its own state, so removing `prod` from `groups: [sandbox, prod]` destroys
-  only the prod instance.
+With code in another repository, merging there first can delete a unit while its manifest still points to
+it. Moving a unit to another directory without updating `source.path` reads as deleting it. Protect
+anything that matters with a `delete` rule (`manual` or `reject`), or with Terraform's
+`lifecycle { prevent_destroy = true }`.
 
 ## Merging is the approval
 
@@ -502,6 +511,9 @@ and a forced Refresh plans everything. An Application starts only once its depen
 changes, so its plan already sees what they created. If a dependency fails, is rejected or
 discarded, its dependents are skipped. Admins can reorder Applications that don't depend on each
 other, pause, resume or retry them; `dependsOn` itself can only be bypassed in emergency mode.
+An Application whose code was deleted is destroyed in its place in the rollout ("Code deleted"). Its dependents
+wait for the destroy, and removed units that used it are destroyed first (see
+[Removing things](#removing-things-code-vs-manifests)).
 Cross-repository `dependsOn` is planned (issue #1).
 
 ## Engines

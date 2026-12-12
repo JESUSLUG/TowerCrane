@@ -324,8 +324,8 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		return
 	}
 	if ws.Prune {
-		live.WriteLine(fmt.Sprintf("%s was removed from the manifests: planning to destroy it with its last applied manifest (%s) and code (%s at %s)",
-			operation.Application, short(ws.ConfigSHA), ws.Code.FullName, short(ws.CodeSHA)))
+		live.WriteLine(fmt.Sprintf("The code of %s (%s) was deleted at %s: planning its destroy with the code of its last apply (%s at %s) and the current manifests (%s)",
+			operation.Application, ws.App.Spec.Source.Path, short(ws.HeadCodeSHA), ws.Code.FullName, short(ws.CodeSHA), short(ws.ConfigSHA)))
 	} else if ws.Code.ID != repo.ID {
 		live.WriteLine(fmt.Sprintf("Code from %s at %s (manifests at %s)", ws.Code.FullName, short(ws.CodeSHA), short(ws.ConfigSHA)))
 	}
@@ -507,7 +507,7 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 	case review.Decision.Apply == manifest.ApplyReject:
 		plan.PolicyNote = review.blockedReason()
 		if plan.Prune {
-			plan.PolicyNote += "\n  - it was removed from the manifests, but its last applied manifest rejects destroying it: its resources stay in the cloud"
+			plan.PolicyNote += "\n  - its code was deleted, but its syncPolicy rejects destroying it: its resources stay in the cloud"
 		}
 	case opts.auto && review.Decision.Apply == manifest.ApplyAuto && !dec.Onboarding:
 		plan.PolicyNote = "syncPolicy says auto for every change in this plan: applying automatically"
@@ -534,7 +534,7 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		case dec.Onboarding:
 			plan.PolicyNote = "First apply of this Application: waiting for an approver's yes"
 		case review.Decision.Apply == manifest.ApplyManual && plan.Prune:
-			plan.PolicyNote = describeReasons("Removed from the manifests: destroying it waits for an approver's yes:", review.Decision.Reasons)
+			plan.PolicyNote = describeReasons("Its code was deleted: destroying it waits for an approver's yes:", review.Decision.Reasons)
 		case review.Decision.Apply == manifest.ApplyManual:
 			plan.PolicyNote = describeReasons("Waiting for an approver's yes:", review.Decision.Reasons)
 		default:
