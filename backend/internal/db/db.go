@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -38,4 +39,29 @@ func sslMode() string {
 		return m
 	}
 	return "disable"
+}
+
+// schemaLockKey identifies TowerCrane's schema lock (any constant shared by
+// every TowerCrane process using the database).
+const schemaLockKey = 0x746f776572 // "tower"
+
+// LockSchema takes a database-wide advisory lock for creating and migrating
+// tables. Concurrent CREATE TABLE IF NOT EXISTS of the same table fail in
+// Postgres (duplicate pg_type), e.g. two TowerCrane replicas starting at once
+// or test packages sharing a database. The lock lives in its own connection
+// until unlock is called.
+func LockSchema(database *sql.DB) (unlock func(), err error) {
+	ctx := context.Background()
+	conn, err := database.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, schemaLockKey); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("failed to lock the schema: %w", err)
+	}
+	return func() {
+		conn.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, schemaLockKey)
+		conn.Close()
+	}, nil
 }

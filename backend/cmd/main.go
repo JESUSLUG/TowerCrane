@@ -52,7 +52,12 @@ func main() {
 	}
 	defer database.Close()
 
-	// Create tables
+	// Create tables. Under the schema lock: replicas starting at once must
+	// not create the same tables concurrently.
+	unlockSchema, err := db.LockSchema(database)
+	if err != nil {
+		log.Fatalf("Failed to lock the database schema: %v", err)
+	}
 	userStore := db.NewUserStore(database)
 	if err := userStore.CreateTables(); err != nil {
 		log.Fatalf("Failed to create user tables: %v", err)
@@ -93,6 +98,7 @@ func main() {
 	if err := jobStore.CreateTables(); err != nil {
 		log.Fatalf("Failed to create job tables: %v", err)
 	}
+	unlockSchema()
 
 	// Nothing survives a restart mid-operation: close what was left running.
 	if n, err := operationStore.FailInterrupted(); err != nil {

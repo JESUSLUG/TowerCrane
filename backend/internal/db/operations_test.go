@@ -19,6 +19,11 @@ func TestOperationStateLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
+	unlock, err := LockSchema(database) // test packages share the database
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	if err := NewUserStore(database).CreateTables(); err != nil {
 		t.Fatal(err)
 	}
