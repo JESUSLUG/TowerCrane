@@ -99,6 +99,17 @@ func EnsureWorkspace(fullName, repoURL, branch, token string) (string, error) {
 	return dest, nil
 }
 
+// CheckoutCommit puts the clone at dir on an older commit (detached), e.g.
+// to destroy what an Application's code at that commit created. The next
+// EnsureWorkspace brings it back to the branch. Callers must hold
+// LockWorkspace.
+func CheckoutCommit(dir, sha string) error {
+	if !CommitExists(dir, sha) {
+		return fmt.Errorf("commit %s is no longer in the repository history (force-push?)", sha)
+	}
+	return runGit(dir, "", "checkout", "--quiet", "--force", "--detach", sha)
+}
+
 // FetchPullRequest fetches a PR's head into refs/towercrane/pr/<n> (without
 // touching the working tree) and returns the fetched commit. Callers must
 // hold LockWorkspace.

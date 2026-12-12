@@ -23,7 +23,7 @@ function waitingReason(item: RolloutItem, byApp: Map<string, RolloutItem>): stri
   if (item.paused) return 'Paused by an admin'
   const pending = item.depends_on.filter((d) => {
     const st = byApp.get(d)?.status
-    return st !== 'applied' && st !== 'no_changes'
+    return st !== 'applied' && st !== 'no_changes' && st !== 'unchanged' && st !== 'destroyed'
   })
   if (pending.length > 0) return `Waiting for ${appNames(pending)}`
   return 'Next in line'
@@ -179,6 +179,11 @@ export function RolloutPanel({
                           <InstanceName name={item.application} />
                         </Link>
                         <StatusBadge {...rolloutItemStatus[item.status]} />
+                        {item.prune && (
+                          <Badge tone="neutral" title="Its code was deleted: TowerCrane destroys it with the code of its last apply, as its syncPolicy says">
+                            Code deleted
+                          </Badge>
+                        )}
                         {item.paused && <Badge tone="attention">Paused</Badge>}
                         {afterText(item) && <span className="text-xs text-muted">{afterText(item)}</span>}
                       </div>

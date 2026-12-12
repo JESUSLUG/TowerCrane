@@ -309,6 +309,14 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		manifestErrors = append(manifestErrors, err.Error())
 	}
 
+	// Applied, but no manifest declares them any more (default branch
+	// only): unmanaged resources still in the cloud. With invalid manifests
+	// one of them may still be declared there, so none is reported.
+	orphaned := []string{}
+	if branch == defaultBranch && len(loaded.Errors) == 0 {
+		orphaned = orphanedApps(h.operationStore, repo.ID, loaded)
+	}
+
 	// ?app=<name> shows only that Application's nodes.
 	nodes, edges := graph.Nodes, graph.Edges
 	if name := c.Query("app"); name != "" {
@@ -337,6 +345,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		"diagrams":          diagrams,
 		"manifest_warnings": manifestWarnings,
 		"manifest_errors":   manifestErrors,
+		"orphaned":          orphaned,
 		"nodes":             nodes,
 		"edges":             edges,
 		"branch":            branch,

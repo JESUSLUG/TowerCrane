@@ -321,8 +321,13 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 	// Each Application's code: its repository's current commit and files.
 	inputs := make([]appInputs, 0, len(rolled))
 	codeHeads := map[string]string{}
+	// Applications whose code is gone (nothing left in source.path), only
+	// when their code repository could be read: an unreadable repository
+	// must never look like deleted code.
+	codeGone := map[string]*manifest.Application{}
 	for _, a := range rolled {
 		in := appInputs{App: a, Files: configFiles, CodeRepo: project.FullName, CodeHead: configHead}
+		var codeFiles map[string]string
 		if code, err := h.ops.codeRepo(project, a); err != nil {
 			log.Printf("rollout: %s: %s: %v", project.FullName, a.Metadata.Name, err) // its plan will fail with it
 		} else if code.ID != project.ID {
@@ -331,7 +336,13 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 				log.Printf("rollout: %s: %s: %v", project.FullName, code.FullName, err)
 			} else {
 				in.Files, in.CodeRepo, in.CodeHead = mergeProjectFiles(configFiles, cs.Files, layout), code.FullName, cs.SHA
+				codeFiles = cs.Files
 			}
+		} else {
+			codeFiles = configFiles
+		}
+		if codeFiles != nil && codeIsGone(a, codeFiles) {
+			codeGone[a.Metadata.Name] = a
 		}
 		if in.Settled, err = h.rollouts.store.LastSettled(project.ID, a.Metadata.Name); err != nil {
 			log.Printf("rollout: %s: %v", project.FullName, err)
@@ -349,7 +360,36 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 			}
 		}
 	}
-	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads)
+	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads, h.prunesFor(project, configHead, codeGone))
+}
+
+// prunesFor decides what the rollout does with the Applications whose code
+// is gone (see prune.go): destroy the applied ones, skip the ones TowerCrane
+// already destroyed. Never applied ones are planned as usual.
+func (h *WebhookHandler) prunesFor(project *models.Repository, head string, codeGone map[string]*manifest.Application) map[string]pruneItem {
+	prunes := map[string]pruneItem{}
+	destroyed := map[string]*manifest.Application{}
+	lastApply := map[string]*db.Operation{}
+	for name, a := range codeGone {
+		switch state, last := h.pruneState(project.ID, name); state {
+		case pruneDestroy:
+			destroyed[name], lastApply[name] = a, last
+		case pruneGone:
+			prunes[name] = pruneItem{Status: db.ItemUnchanged,
+				Message: fmt.Sprintf("Not planned: destroyed, and its code (%s) is still gone", a.Spec.Source.Path)}
+		}
+	}
+	for name, a := range destroyed {
+		it := pruneItem{Destroy: true, DependsOn: pruneDeps(name, destroyed), SourceSHA: lastApply[name].SourceCommitSHA}
+		if h.keptAfterRejection(project.ID, name, lastApply[name]) {
+			it.Status = db.ItemRejected
+			it.Message = "Kept: its syncPolicy rejects destroying it, so its resources stay in the cloud (retry to plan again)"
+		} else {
+			log.Printf("rollout: %s %s: the code of %s (%s) is gone: planning its destroy", project.FullName, short(head), name, a.Spec.Source.Path)
+		}
+		prunes[name] = it
+	}
+	return prunes
 }
 
 // compareFunc lists the files changed between two commits of a repository

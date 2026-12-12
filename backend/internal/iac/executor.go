@@ -46,6 +46,9 @@ type ExecutorConfig struct {
 	Runner Runner
 	// ID names the session (an operation ID).
 	ID string
+	// DestroyPlan makes Plan a destroy plan (plan -destroy): applying it
+	// with ApplyPlan removes everything in the state.
+	DestroyPlan bool
 }
 
 // Executor runs one operation's engine commands in one runner session,
@@ -259,7 +262,11 @@ func (e *Executor) Plan() (*PlanResult, error) {
 		planFile = s.PlanPath(hostPlan)
 	}
 	var planOutput, planErr bytes.Buffer
-	err = e.run(s, &planOutput, &planErr, append([]string{"plan", "-input=false", "-no-color", "-detailed-exitcode", "-out=" + planFile}, e.targetArgs()...)...)
+	args := []string{"plan", "-input=false", "-no-color", "-detailed-exitcode", "-out=" + planFile}
+	if e.config.DestroyPlan {
+		args = append(args, "-destroy")
+	}
+	err = e.run(s, &planOutput, &planErr, append(args, e.targetArgs()...)...)
 	if code, ok := exitCode(err); ok && code == 2 {
 		result.HasChanges = true
 		err = nil

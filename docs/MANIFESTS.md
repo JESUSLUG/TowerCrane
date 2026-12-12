@@ -85,8 +85,13 @@ every unit that includes it.
 
 After the plan, every planned change is matched against `syncPolicy.rules`. The first matching rule
 decides `auto`, `manual` or `reject`. A change no rule matches gets `syncPolicy.apply`, which is
-`manual` when omitted. A built-in last rule **rejects delete and replace** unless one of the
-Application's rules matches them first. The plan as a whole gets the strictest decision:
+`manual` when omitted. Deletes and replaces are not special: what is merged is applied, so a
+resource removed from the code is destroyed as `syncPolicy.apply` says. An Application that must not lose
+something declares it beforehand with a rule (`actions: [delete]` or `[replace]`, optionally limited to
+some `resources`) and `manual` or `reject`; Terraform's `lifecycle { prevent_destroy = true }` still works
+too. Remember that a delete in a plan doesn't always mean you removed something: renaming a resource
+without a `moved` block, changing a `for_each` key or an argument that forces a new resource also plan
+deletes or replaces. The plan as a whole gets the strictest decision:
 
 | Decision | Effect |
 |---|---|
@@ -97,6 +102,48 @@ Application's rules matches them first. The plan as a whole gets the strictest d
 The **first apply** of an Application ("onboarding") has nothing to compare against. The edit
 scope is skipped, the plan guard still applies, and it always waits for an approver's "yes",
 even with `apply: auto`.
+
+### Removing things: code vs. manifests
+
+The two layers mean different things, so removing them does different things:
+
+| You remove | It means | TowerCrane |
+|---|---|---|
+| Resources from the code (a `.tf` file, a block) | "this must not exist" | Plans their deletes; the `syncPolicy` decides as for any change |
+| The whole unit (nothing left in `source.path`), manifest still there | "nothing must exist here" | Plans a **destroy** of the Application (see below) |
+| The manifest (or a group from `spec.groups`) | "stop managing it" | **Orphans** it: nothing is destroyed, its resources stay in the cloud and the project's alerts list it |
+
+Orphaning works like Argo CD without the resources finalizer, Crossplane's `deletionPolicy: Orphan` or
+Terraform's `removed { lifecycle { destroy = false } }`. Reorganizing manifests (renaming, moving to another
+group) never touches the cloud. To destroy an orphaned Application, restore its manifest and delete its
+code.
+
+When an applied Application's code is gone, the rollout's item for it is marked **Code deleted**. Its
+destroy runs with the **current manifest** and the **code of its last apply**. Only that code knows what
+exists, so TowerCrane checks it out. The policy is the usual one:
+
+- `editScope` must allow deleting those files (`all: true`, or rules covering them);
+- the destroy plan goes through `syncPolicy`: with `apply: auto` and no rule about delete it is destroyed
+  right away, and a rule decides otherwise:
+
+```yaml
+syncPolicy:
+  apply: auto
+  rules:
+    - when:
+        actions: [delete]
+      apply: manual      # the destroy waits for a "yes" (reject: it is kept)
+```
+
+The rule can come in the same pull request: it is the current manifest. Removed units that depended on
+another removed unit are destroyed first. A rejected destroy leaves the resources in the cloud. Later
+rollouts show it as rejected without planning again, and "Retry" plans it again. If the code comes back,
+the Application starts over with a first apply.
+
+With code in another repository, merging there first can delete a unit while its manifest still points to
+it. Moving a unit to another directory without updating `source.path` reads as deleting it. Protect
+anything that matters with a `delete` rule (`manual` or `reject`), or with Terraform's
+`lifecycle { prevent_destroy = true }`.
 
 ## Merging is the approval
 
@@ -464,6 +511,9 @@ and a forced Refresh plans everything. An Application starts only once its depen
 changes, so its plan already sees what they created. If a dependency fails, is rejected or
 discarded, its dependents are skipped. Admins can reorder Applications that don't depend on each
 other, pause, resume or retry them; `dependsOn` itself can only be bypassed in emergency mode.
+An Application whose code was deleted is destroyed in its place in the rollout ("Code deleted"). Its dependents
+wait for the destroy, and removed units that used it are destroyed first (see
+[Removing things](#removing-things-code-vs-manifests)).
 Cross-repository `dependsOn` is planned (issue #1).
 
 ## Engines

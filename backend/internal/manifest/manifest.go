@@ -19,7 +19,7 @@
 //	      - when: {actions: [create], resources: ["aws_secretsmanager_secret.*"]}
 //	        apply: auto
 //	      - when: {actions: [delete]}
-//	        apply: reject      # delete/replace are rejected by default anyway
+//	        apply: reject      # what is merged is applied: protect deletes explicitly
 //	  editScope:
 //	    rules:
 //	      - files: ["environments/dev/variables.tf"]
@@ -110,10 +110,6 @@ const (
 	EngineOpenTofu  = "opentofu"
 	EngineTerraform = "terraform"
 )
-
-// ImplicitRule always comes last: unless an Application's own rules say
-// otherwise, plans that delete or replace something are rejected.
-var ImplicitRule = Rule{When: When{Actions: []string{ActionDelete, ActionReplace}}, Apply: ApplyReject}
 
 type Application struct {
 	APIVersion string   `yaml:"apiVersion" json:"apiVersion"`
@@ -235,8 +231,9 @@ type SyncPolicy struct {
 	// manual.
 	Apply string `yaml:"apply" json:"apply"`
 	// Rules decide per planned change, first match wins; the whole plan
-	// gets the strictest decision (reject > manual > auto). ImplicitRule is
-	// always appended last.
+	// gets the strictest decision (reject > manual > auto). Deletes and
+	// replaces are not special: what is merged is applied (GitOps), so an
+	// Application that must not lose something says so with a rule.
 	Rules []Rule `yaml:"rules" json:"rules,omitempty"`
 	// DependsOn lists Applications (same repository, by metadata.name) that
 	// must be applied before this one in a rollout.
@@ -323,10 +320,10 @@ type Decision struct {
 var applyRank = map[string]int{ApplyAuto: 0, ApplyManual: 1, ApplyReject: 2}
 
 // Decide applies the Application's rules to every planned change: the first
-// matching rule (then ImplicitRule, then syncPolicy.apply) decides each
-// change, and the plan gets the strictest decision.
+// matching rule (or else syncPolicy.apply) decides each change, and the plan
+// gets the strictest decision.
 func (a *Application) Decide(changes []PlannedChange) Decision {
-	rules := append(append([]Rule{}, a.Spec.SyncPolicy.Rules...), ImplicitRule)
+	rules := a.Spec.SyncPolicy.Rules
 	dec := Decision{Apply: ApplyAuto}
 	for _, c := range changes {
 		if c.Action == "" {
@@ -335,12 +332,7 @@ func (a *Application) Decide(changes []PlannedChange) Decision {
 		apply, why := a.ApplyMode(), "syncPolicy.apply"
 		for i, r := range rules {
 			if r.When.Matches(c.Address, c.Action) {
-				apply = r.Apply
-				if i < len(a.Spec.SyncPolicy.Rules) {
-					why = fmt.Sprintf("syncPolicy.rules[%d]", i)
-				} else {
-					why = "TowerCrane default (delete/replace are rejected unless a rule allows them)"
-				}
+				apply, why = r.Apply, fmt.Sprintf("syncPolicy.rules[%d]", i)
 				break
 			}
 		}

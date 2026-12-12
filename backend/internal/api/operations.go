@@ -230,13 +230,14 @@ func (oh *OperationHandler) ConfirmPlan(c *gin.Context) {
 	apply := &db.Operation{
 		RepositoryID: plan.RepositoryID,
 		UserID:       c.GetString("user_id"),
-		Type:         "apply",
+		Type:         applyTypeOf(plan),
 		Status:       "pending",
 		Application:  plan.Application,
 		Environment:  plan.Environment,
 		WorkingDir:   plan.WorkingDir,
 		Emergency:    plan.Emergency,
 		SourcePlanID: plan.ID,
+		Prune:        plan.Prune,
 		Log:          "Applying the confirmed plan " + plan.ID,
 	}
 	if err := oh.operationStore.Create(apply); err != nil {
@@ -267,6 +268,16 @@ func (oh *OperationHandler) DiscardPlan(c *gin.Context) {
 	removePlanFile(plan.PlanFile)
 	oh.planResolved(plan.ID, nil)
 	c.Status(http.StatusNoContent)
+}
+
+// applyTypeOf is what applying a plan is recorded as: a destroy for the
+// destroy plan of a removed Application (so TowerCrane knows its resources
+// are gone), an apply otherwise.
+func applyTypeOf(plan *db.Operation) string {
+	if plan.Prune {
+		return "destroy"
+	}
+	return "apply"
 }
 
 func (oh *OperationHandler) planResolved(planID string, apply *db.Operation) {
@@ -308,7 +319,14 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		return
 	}
 	defer ws.Close()
-	if ws.Code.ID != repo.ID {
+	if operation.Prune && operation.Type != "plan" {
+		oh.fail(operation, "", "A removed Application is destroyed through a plan")
+		return
+	}
+	if ws.Prune {
+		live.WriteLine(fmt.Sprintf("The code of %s (%s) was deleted at %s: planning its destroy with the code of its last apply (%s at %s) and the current manifests (%s)",
+			operation.Application, ws.App.Spec.Source.Path, short(ws.HeadCodeSHA), ws.Code.FullName, short(ws.CodeSHA), short(ws.ConfigSHA)))
+	} else if ws.Code.ID != repo.ID {
 		live.WriteLine(fmt.Sprintf("Code from %s at %s (manifests at %s)", ws.Code.FullName, short(ws.CodeSHA), short(ws.ConfigSHA)))
 	}
 
@@ -347,6 +365,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		Log:           live,
 		Runner:        oh.runner,
 		ID:            operation.ID,
+		DestroyPlan:   operation.Prune,
 	})
 	defer executor.Close()
 	if err := executor.CheckBinaries(); err != nil {
@@ -452,6 +471,10 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		plan.PolicyNote = "No changes: the infrastructure matches the code"
 		removePlanFile(plan.PlanFile)
 		plan.PlanFile = ""
+		if plan.Prune {
+			plan.PolicyNote = "Nothing left to destroy: its state is empty"
+			oh.recordEmptyDestroy(plan)
+		}
 		oh.operationStore.SetPlanResult(plan)
 		return
 	}
@@ -483,18 +506,22 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		plan.PolicyNote = "Apply blocked. " + review.blockedReason()
 	case review.Decision.Apply == manifest.ApplyReject:
 		plan.PolicyNote = review.blockedReason()
+		if plan.Prune {
+			plan.PolicyNote += "\n  - its code was deleted, but its syncPolicy rejects destroying it: its resources stay in the cloud"
+		}
 	case opts.auto && review.Decision.Apply == manifest.ApplyAuto && !dec.Onboarding:
 		plan.PolicyNote = "syncPolicy says auto for every change in this plan: applying automatically"
 		oh.operationStore.SetPlanResult(plan)
 		apply := &db.Operation{
 			RepositoryID: plan.RepositoryID,
 			UserID:       plan.UserID,
-			Type:         "apply",
+			Type:         applyTypeOf(plan),
 			Status:       "pending",
 			Application:  plan.Application,
 			Environment:  plan.Environment,
 			WorkingDir:   plan.WorkingDir,
 			SourcePlanID: plan.ID,
+			Prune:        plan.Prune,
 			Log:          "Auto-applying plan " + plan.ID + " (syncPolicy.apply: auto)",
 		}
 		if err := oh.operationStore.Create(apply); err == nil {
@@ -506,6 +533,8 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		switch {
 		case dec.Onboarding:
 			plan.PolicyNote = "First apply of this Application: waiting for an approver's yes"
+		case review.Decision.Apply == manifest.ApplyManual && plan.Prune:
+			plan.PolicyNote = describeReasons("Its code was deleted: destroying it waits for an approver's yes:", review.Decision.Reasons)
 		case review.Decision.Apply == manifest.ApplyManual:
 			plan.PolicyNote = describeReasons("Waiting for an approver's yes:", review.Decision.Reasons)
 		default:

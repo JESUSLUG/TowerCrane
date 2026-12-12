@@ -132,6 +132,8 @@ export interface ResourceMap {
   applications: MapApplication[] | null
   groups: MapGroup[] | null
   manifest_errors: string[] | null
+  /** Applied by TowerCrane, but no manifest declares them any more: their resources are still in the cloud. */
+  orphaned?: string[] | null
   nodes: MapNode[] | null
   edges: MapEdge[] | null
   branch: string

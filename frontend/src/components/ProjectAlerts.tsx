@@ -386,6 +386,20 @@ function collectAlerts({
     })
   }
 
+  const orphaned = map?.orphaned ?? []
+  if (orphaned.length > 0) {
+    items.push({
+      id: 'orphaned',
+      level: 'info',
+      icon: Cloud,
+      title: `${orphaned.length} Application${orphaned.length === 1 ? ' is' : 's are'} no longer managed`,
+      detail:
+        'Their manifests were removed, so TowerCrane stopped managing them; their resources are still in the cloud. ' +
+        'To destroy them, restore the manifest and delete its code.',
+      more: <MessageList messages={orphaned} />,
+    })
+  }
+
   const warnings = map?.manifest_warnings ?? []
   if (warnings.length > 0) {
     items.push({

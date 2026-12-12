@@ -44,6 +44,7 @@ export const rolloutItemStatus: Record<RolloutItemStatus, StatusInfo> = {
   discarded: { state: 'inert', label: 'Discarded' },
   skipped: { state: 'inert', label: 'Skipped' },
   superseded: { state: 'inert', label: 'Superseded' },
+  destroyed: { state: 'ok', label: 'Destroyed' },
 }
 
 export const rolloutStatus: Record<Rollout['status'], StatusInfo> = {
