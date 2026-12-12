@@ -44,8 +44,9 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 
 ## Features
 
-- **Policy as code**: `syncPolicy` decides per change (`auto`, `manual`, `reject`) and `editScope` limits which files and HCL blocks an Application may change, checked
-  on the diff and again on the real plan. The first apply always waits for a "yes". Code removed from git is
+- **Policy as code**: `syncPolicy` decides per change (`auto`, `manual`, `reject`) and `editScope` limits which files and HCL blocks an Application may change (down to
+  one Terragrunt input, e.g. `inputs.environment`), checked on the diff and again on the real plan; a blocked
+  change says which rule to add. The first apply always waits for a "yes". Code removed from git is
   destroyed as the policy says; a removed manifest only stops managing its Application (its resources stay).
 - **Groups and promotion**: one instance per group (`vpc@sandbox`, `vpc@prod`), each with its own cloud
   account, state, history and approvals; `dependsOn` and `after:` set the order.
