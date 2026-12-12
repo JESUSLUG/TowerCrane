@@ -32,6 +32,9 @@ type Violation struct {
 	Address string        `json:"address,omitempty"`
 	Action  string        `json:"action,omitempty"`
 	Message string        `json:"message"`
+	// Blocks: for a file no rule covers, the blocks it changed (what a new
+	// rule would have to allow).
+	Blocks []string `json:"blocks,omitempty"`
 }
 
 func (v Violation) String() string {
@@ -108,8 +111,14 @@ func DiffGate(app *manifest.Application, oldFiles, newFiles map[string]string, c
 			}
 		}
 		if len(rules) == 0 {
-			out = append(out, Violation{Kind: ViolationFileNotInScope, File: p,
-				Message: "this file is not in the Application's editScope"})
+			v := Violation{Kind: ViolationFileNotInScope, File: p, Message: "no editScope rule covers this file"}
+			if strings.HasSuffix(p, ".tf") || strings.HasSuffix(p, ".hcl") {
+				if blocks, err := ChangedBlocks(p, oldFiles[p], newFiles[p]); err == nil && len(blocks) > 0 {
+					v.Blocks = blocks
+					v.Message += " (it changes " + strings.Join(blocks, ", ") + ")"
+				}
+			}
+			out = append(out, v)
 			continue
 		}
 		wholeFile := false
@@ -149,7 +158,7 @@ func DiffGate(app *manifest.Application, oldFiles, newFiles map[string]string, c
 			}
 			if !allowed {
 				out = append(out, Violation{Kind: ViolationBlockNotInScope, File: p, Block: id,
-					Message: "this block is not allowed by the editScope rules for its file"})
+					Message: "changed, but the editScope rules for this file only allow " + strings.Join(allowedPatterns(rules), ", ")})
 			}
 		}
 	}
@@ -246,6 +255,10 @@ func Allowed(app *manifest.Application, files map[string]string) AllowedAddresse
 		visited[k] = true
 
 		next := append([]symKey{}, users[k]...)
+		// A Terragrunt input arrives in the unit's module as a variable.
+		if m.unitDir != "" && k.dir == m.unitDir && strings.HasPrefix(k.id, "inputs.") && m.moduleRoot != "" {
+			next = append(next, symKey{m.moduleRoot, "variable." + strings.TrimPrefix(k.id, "inputs.")})
+		}
 		// A module's output flows to whatever uses the module call.
 		if strings.HasPrefix(k.id, "output.") {
 			for dir, calls := range m.calls {
@@ -264,9 +277,12 @@ func Allowed(app *manifest.Application, files map[string]string) AllowedAddresse
 
 	res := AllowedAddresses{exact: map[string]bool{}}
 	for key := range allowed {
-		// Terragrunt unit blocks (inputs, dependency...) feed the whole
-		// module: with dependents, anything in it may change.
-		if m.unitDir != "" && key.dir == m.unitDir && visited[key] {
+		// With dependents, a Terragrunt unit's inputs.<key> is followed into
+		// its module (above), and dependency/local blocks flow through the
+		// inputs that use them. Anything else of the unit (inputs that
+		// aren't an object literal, terraform, include, generate...) or a
+		// remote module can't be followed: it may change the whole module.
+		if m.unitDir != "" && key.dir == m.unitDir && visited[key] && !traceableUnitSymbol(key.id, m) {
 			return AllowedAddresses{all: true}
 		}
 		for _, prefix := range m.prefixes[key.dir] {
@@ -282,6 +298,18 @@ func Allowed(app *manifest.Application, files map[string]string) AllowedAddresse
 	}
 	sort.Strings(res.trees)
 	return res
+}
+
+// traceableUnitSymbol: a unit symbol whose effect on the module is followed
+// precisely (see Allowed).
+func traceableUnitSymbol(id string, m *moduleModel) bool {
+	switch {
+	case strings.HasPrefix(id, "inputs."):
+		return m.moduleRoot != ""
+	case strings.HasPrefix(id, "dependency."), strings.HasPrefix(id, "local."):
+		return true
+	}
+	return false
 }
 
 func matchesAny(patterns []string, s string, match func(string, string) bool) bool {
@@ -330,11 +358,115 @@ func PlanGate(app *manifest.Application, files map[string]string, changes []Plan
 			continue
 		}
 		if !allowed.Matches(c.Address) {
-			out = append(out, Violation{Kind: ViolationPlanOutOfScope, Address: c.Address, Action: c.Action,
-				Message: "the plan changes a resource outside the Application's editScope"})
+			v := Violation{Kind: ViolationPlanOutOfScope, Address: c.Address, Action: c.Action,
+				Message: "the plan would " + c.Action + " it, but no allowed block reaches it"}
+			if file, block, ok := locateResource(app, files, c.Address); ok {
+				v.File, v.Block = file, block
+				v.Message += " (it is " + block + " in " + file + ")"
+			}
+			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// allowedPatterns lists the block patterns of some rules, without repeats.
+func allowedPatterns(rules []manifest.EditRule) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rules {
+		for _, b := range r.Blocks {
+			if !seen[b] {
+				seen[b] = true
+				out = append(out, b)
+			}
+		}
+	}
+	return out
+}
+
+// locateResource finds the block (resource.<type>.<name> or data...) and the
+// file of a plan address in the Application's module tree.
+func locateResource(app *manifest.Application, files map[string]string, address string) (file, block string, ok bool) {
+	norm := NormalizeAddress(address)
+	m := buildModel(files, app.Spec.Source.Path)
+	for dir, prefixes := range m.prefixes {
+		for _, prefix := range prefixes {
+			if !strings.HasPrefix(norm, prefix) {
+				continue
+			}
+			rest := strings.TrimPrefix(norm, prefix)
+			id := "resource." + rest
+			if strings.HasPrefix(rest, "data.") {
+				id = rest
+			}
+			if info, found := m.symbols[symKey{dir, id}]; found {
+				return info.file, id, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// Suggest explains how the editScope could allow what the violations
+// block: the rules to merge in the Application's manifest. Empty when it
+// can't say (nothing addressable).
+func Suggest(app *manifest.Application, vs []Violation) string {
+	byFile := map[string][]string{}
+	var order []string
+	add := func(file, block string) {
+		if file == "" || block == "" {
+			return
+		}
+		if _, ok := byFile[file]; !ok {
+			order = append(order, file)
+		}
+		for _, b := range byFile[file] {
+			if b == block {
+				return
+			}
+		}
+		byFile[file] = append(byFile[file], block)
+	}
+	planned := false
+	for _, v := range vs {
+		switch v.Kind {
+		case ViolationFileNotInScope:
+			if len(v.Blocks) == 0 {
+				add(v.File, "*")
+			}
+			for _, b := range v.Blocks {
+				add(v.File, b)
+			}
+		case ViolationBlockNotInScope:
+			add(v.File, v.Block)
+		case ViolationWholeFile:
+			add(v.File, "*")
+		case ViolationPlanOutOfScope:
+			planned = true
+			add(v.File, v.Block)
+		}
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	if !app.Spec.EditScope.All && len(app.Spec.EditScope.Rules) == 0 {
+		b.WriteString("This Application has no editScope, so nothing may change (deny by default); a sandbox can use editScope: {all: true}.\n")
+	}
+	fmt.Fprintf(&b, "To allow it, merge in %s (add the blocks to an existing rule for the same file, if there is one):\n", app.File)
+	b.WriteString("  editScope:\n    rules:\n")
+	for _, f := range order {
+		quoted := make([]string, len(byFile[f]))
+		for i, blk := range byFile[f] {
+			quoted[i] = fmt.Sprintf("%q", blk)
+		}
+		fmt.Fprintf(&b, "      - files: [%q]\n        blocks: [%s]\n", f, strings.Join(quoted, ", "))
+	}
+	if planned {
+		b.WriteString("If these plan changes come from a block you already allow (a variable, an input, a local), add dependents: true to that rule instead.")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 // NodeEditable reports whether an Application's rules allow changing a

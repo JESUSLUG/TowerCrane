@@ -75,7 +75,7 @@ export function AwaitingYesCard({
                     )}
                     <MetaLine items={[op.working_dir, op.commit_sha?.slice(0, 7)]} />
                   </div>
-                  {op.policy_note && <p className="text-xs text-muted">{op.policy_note}</p>}
+                  {op.policy_note && <p className="whitespace-pre-wrap break-words text-xs text-muted">{op.policy_note}</p>}
                 </div>
                 <PlanSummary plan={op.plan} />
               </div>
