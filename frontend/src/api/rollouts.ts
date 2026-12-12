@@ -21,6 +21,8 @@ export type RolloutItemStatus =
   | 'superseded'
   /** Not planned: none of its files changed since it was last applied. */
   | 'unchanged'
+  /** Removed from the manifests and destroyed. */
+  | 'destroyed'
 
 export interface RolloutItem {
   rollout_id: string
@@ -33,6 +35,8 @@ export interface RolloutItem {
   apply_op_id?: string
   message?: string
   updated_at: string
+  /** Removed from the manifests: this item destroys it (with its last applied manifest). */
+  prune: boolean
 }
 
 /** What TowerCrane does with one commit: every Application, in dependsOn order. */

@@ -24,7 +24,9 @@ type appWorkspace struct {
 	CodePath  string
 	CodeSHA   string
 	// Files: the code's .tf/.hcl files plus the configuration's manifests.
-	Files  map[string]string
+	Files map[string]string
+	// Prune: a removed Application, at its last apply (see prune.go).
+	Prune  bool
 	unlock func()
 }
 
@@ -68,6 +70,9 @@ func resolveCodeRepo(projects *db.ProjectStore, project *models.Repository, app 
 // openWorkspace clones/updates what an operation of the Application needs
 // and records both commits on the operation. The caller must Close it.
 func (oh *OperationHandler) openWorkspace(op *db.Operation, project *models.Repository, application string) (*appWorkspace, error) {
+	if op.Prune {
+		return oh.openPruneWorkspace(op, project, application)
+	}
 	unlockConfig := git.LockWorkspace(project.FullName)
 	configPath, err := oh.prepareWorkspace(op, project)
 	if err != nil {

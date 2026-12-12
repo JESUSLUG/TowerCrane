@@ -36,17 +36,21 @@ const (
 	ItemSkipped     = "skipped"      // a dependency didn't succeed
 	ItemSuperseded  = "superseded"   // a newer commit started a new rollout
 	ItemUnchanged   = "unchanged"    // not planned: none of its files changed
+	// ItemDestroyed: done, an Application removed from the manifests was
+	// destroyed. Not where it "ended well" (LastSettled): if its manifest
+	// comes back, it is planned again from scratch.
+	ItemDestroyed = "destroyed"
 )
 
 // ItemSucceeded: dependents may go ahead.
 func ItemSucceeded(status string) bool {
-	return status == ItemApplied || status == ItemNoChanges || status == ItemUnchanged
+	return status == ItemApplied || status == ItemNoChanges || status == ItemUnchanged || status == ItemDestroyed
 }
 
 // ItemFinished: the item won't change any more (unless retried).
 func ItemFinished(status string) bool {
 	switch status {
-	case ItemApplied, ItemNoChanges, ItemBlocked, ItemRejected, ItemFailed, ItemDiscarded, ItemSkipped, ItemSuperseded, ItemUnchanged:
+	case ItemApplied, ItemNoChanges, ItemBlocked, ItemRejected, ItemFailed, ItemDiscarded, ItemSkipped, ItemSuperseded, ItemUnchanged, ItemDestroyed:
 		return true
 	}
 	return false
@@ -65,6 +69,9 @@ type RolloutItem struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 	// SourceSHA: commit of the item's code when the rollout started.
 	SourceSHA string `json:"source_sha,omitempty"`
+	// Prune: the Application's manifest was removed, so this item plans to
+	// destroy it (with its last applied manifest and code).
+	Prune bool `json:"prune"`
 }
 
 type RolloutStore struct {
@@ -105,6 +112,7 @@ func (s *RolloutStore) CreateTables() error {
 	-- Commit of the item's code when the rollout started (code may live in
 	-- another repository than the rollout's manifests).
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS source_sha VARCHAR(40);
+	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS prune BOOLEAN NOT NULL DEFAULT FALSE;
 	`)
 	return err
 }
@@ -151,9 +159,9 @@ func (s *RolloutStore) Create(r *Rollout) error {
 			it.Status = ItemWaiting
 		}
 		deps, _ := json.Marshal(nonNilStrings(it.DependsOn))
-		if _, err := tx.Exec(`INSERT INTO rollout_items (rollout_id, application, position, depends_on, status, message, updated_at, source_sha)
-			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, NULLIF($8, ''))`,
-			r.ID, it.Application, it.Position, string(deps), it.Status, it.Message, now, it.SourceSHA); err != nil {
+		if _, err := tx.Exec(`INSERT INTO rollout_items (rollout_id, application, position, depends_on, status, message, updated_at, source_sha, prune)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, NULLIF($8, ''), $9)`,
+			r.ID, it.Application, it.Position, string(deps), it.Status, it.Message, now, it.SourceSHA, it.Prune); err != nil {
 			return err
 		}
 	}
@@ -169,7 +177,7 @@ func nonNilStrings(s []string) []string {
 
 func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 	rows, err := s.db.Query(`SELECT rollout_id, application, position, depends_on, status, paused,
-		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at
+		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at, prune
 		FROM rollout_items WHERE rollout_id = $1 ORDER BY position, application`, rolloutID)
 	if err != nil {
 		return nil, err
@@ -180,7 +188,7 @@ func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 		it := &RolloutItem{}
 		var deps string
 		if err := rows.Scan(&it.RolloutID, &it.Application, &it.Position, &deps, &it.Status, &it.Paused,
-			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt); err != nil {
+			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt, &it.Prune); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(deps), &it.DependsOn)
@@ -260,17 +268,20 @@ type Settled struct {
 }
 
 // LastSettled returns where an Application last ended well, or a zero
-// Settled if it never did. The code commit is the one its plan really used
-// (falling back to the rollout item's, then the manifests' commit).
+// Settled if it never did, or if it was destroyed after being removed from
+// the manifests (back in them, it starts over). The code commit is the one
+// its plan really used (falling back to the rollout item's, then the
+// manifests' commit).
 func (s *RolloutStore) LastSettled(repoID, application string) (Settled, error) {
 	var st Settled
-	err := s.db.QueryRow(`SELECT r.commit_sha, COALESCE(o.source_commit_sha, i.source_sha, o.commit_sha, r.commit_sha)
+	var status string
+	err := s.db.QueryRow(`SELECT r.commit_sha, COALESCE(o.source_commit_sha, i.source_sha, o.commit_sha, r.commit_sha), i.status
 		FROM rollout_items i JOIN rollouts r ON r.id = i.rollout_id
 		LEFT JOIN operations o ON o.id = i.plan_op_id
-		WHERE r.repository_id = $1 AND i.application = $2 AND i.status IN ($3, $4, $5)
-		ORDER BY r.created_at DESC LIMIT 1`, repoID, application, ItemApplied, ItemNoChanges, ItemUnchanged).
-		Scan(&st.ConfigSHA, &st.SourceSHA)
-	if err == sql.ErrNoRows {
+		WHERE r.repository_id = $1 AND i.application = $2 AND i.status IN ($3, $4, $5, $6)
+		ORDER BY r.created_at DESC LIMIT 1`, repoID, application, ItemApplied, ItemNoChanges, ItemUnchanged, ItemDestroyed).
+		Scan(&st.ConfigSHA, &st.SourceSHA, &status)
+	if err == sql.ErrNoRows || status == ItemDestroyed {
 		return Settled{}, nil
 	}
 	return st, err

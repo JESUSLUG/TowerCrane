@@ -127,7 +127,7 @@ func TestDecideRules(t *testing.T) {
 			{"aws_secretsmanager_secret.db", ActionCreate},
 			{"aws_secretsmanager_secret.old", ActionDelete},
 		}, ApplyReject},
-		{"replace hits the implicit rule: reject", []PlannedChange{{"aws_lambda_function.f", ActionReplace}}, ApplyReject},
+		{"replace without a rule: syncPolicy.apply", []PlannedChange{{"aws_lambda_function.f", ActionReplace}}, ApplyManual},
 		{"no-ops ignored: auto", []PlannedChange{{"aws_vpc.main", ""}}, ApplyAuto},
 	}
 	for _, c := range cases {
@@ -143,17 +143,27 @@ func TestDecideRules(t *testing.T) {
 	}
 }
 
-func TestRulesCanAllowDeletes(t *testing.T) {
-	m := strings.Replace(devManifest, "    apply: auto\n", "    apply: auto\n    rules:\n      - when: {actions: [delete]}\n        apply: manual\n", 1)
-	a, err := Parse(".towercrane/x.yaml", []byte(m))
+func TestDeletesFollowSyncPolicyUnlessARuleSaysOtherwise(t *testing.T) {
+	plain, err := Parse(".towercrane/x.yaml", []byte(devManifest)) // apply: auto, no rules
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := a.Decide([]PlannedChange{{"aws_s3_bucket.b", ActionDelete}}); d.Apply != ApplyManual {
-		t.Errorf("an explicit rule must override the implicit reject, got %s", d.Apply)
+	for _, action := range []string{ActionDelete, ActionReplace} {
+		if d := plain.Decide([]PlannedChange{{"aws_s3_bucket.b", action}}); d.Apply != ApplyAuto {
+			t.Errorf("%s without a rule must follow syncPolicy.apply (auto), got %s", action, d.Apply)
+		}
 	}
-	if d := a.Decide([]PlannedChange{{"aws_s3_bucket.b", ActionReplace}}); d.Apply != ApplyReject {
-		t.Errorf("replace is still rejected by the implicit rule, got %s", d.Apply)
+
+	m := strings.Replace(devManifest, "    apply: auto\n", "    apply: auto\n    rules:\n      - when: {actions: [delete]}\n        apply: manual\n", 1)
+	guarded, err := Parse(".towercrane/x.yaml", []byte(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := guarded.Decide([]PlannedChange{{"aws_s3_bucket.b", ActionDelete}}); d.Apply != ApplyManual {
+		t.Errorf("a delete rule declared beforehand must win, got %s", d.Apply)
+	}
+	if d := guarded.Decide([]PlannedChange{{"aws_s3_bucket.b", ActionReplace}}); d.Apply != ApplyAuto {
+		t.Errorf("replace isn't covered by the delete rule: syncPolicy.apply, got %s", d.Apply)
 	}
 }
 

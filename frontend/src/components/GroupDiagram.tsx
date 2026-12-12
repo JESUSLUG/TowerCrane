@@ -57,6 +57,7 @@ function liveOf(item?: RolloutItem): Live {
       return 'yes'
     case 'applied':
     case 'no_changes':
+    case 'destroyed':
       return 'ok'
     case 'failed':
     case 'blocked':

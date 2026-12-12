@@ -59,6 +59,8 @@ type appDecision struct {
 	App *manifest.Application
 	// Onboarding: the Application was never applied by TowerCrane.
 	Onboarding bool
+	// Prune: destroying a removed Application (see prune.go).
+	Prune bool
 	Violations     []tfmap.Violation
 	// Files holds the repository's .tf files and manifests at the commit.
 	Files map[string]string
@@ -70,10 +72,10 @@ func (d *appDecision) Allowed() bool { return len(d.Violations) == 0 }
 func (d *appDecision) NeedsConfirmation() bool { return d.App.ApplyMode() != "auto" || d.Onboarding }
 
 // planApp is the Application used for the plan gate: during onboarding
-// everything is new, so the editScope doesn't apply (the syncPolicy rules
-// still do).
+// everything is new, and pruning removes everything, so the editScope
+// doesn't apply (the syncPolicy rules still do).
 func (d *appDecision) planApp() *manifest.Application {
-	if !d.Onboarding {
+	if !d.Onboarding && !d.Prune {
 		return d.App
 	}
 	cp := *d.App
@@ -96,6 +98,11 @@ func (d *appDecision) Describe() string {
 // baselineFor is the commit an Application's policy is evaluated against:
 // the commit of its code TowerCrane last applied, or git's empty tree.
 func (oh *OperationHandler) baselineFor(repoID, application, localPath string) (string, error) {
+	// Destroyed because its manifest was removed: back in the manifests,
+	// it is a first apply again.
+	if gone, err := oh.operationStore.GetLastApplyOrDestroy(repoID, application); err == nil && gone.Type == "destroy" && gone.Prune {
+		return git.EmptyTree, nil
+	}
 	last, err := oh.operationStore.GetLastSuccessfulApply(repoID, application)
 	if err != nil || last.SourceCommitSHA == "" {
 		return git.EmptyTree, nil
@@ -114,6 +121,12 @@ func (oh *OperationHandler) baselineFor(repoID, application, localPath string) (
 func (oh *OperationHandler) evaluateApp(repoID string, ws *appWorkspace) (*appDecision, error) {
 	app, localPath, sha, newFiles := ws.App, ws.CodePath, ws.CodeSHA, ws.Files
 	dec := &appDecision{App: app, Files: newFiles}
+	if ws.Prune {
+		// Its code is not changing: it is the last applied commit, and the
+		// whole of it goes away. Only the syncPolicy rules decide.
+		dec.Prune = true
+		return dec, nil
+	}
 
 	baseline, err := oh.baselineFor(repoID, app.Metadata.Name, localPath)
 	if err != nil {

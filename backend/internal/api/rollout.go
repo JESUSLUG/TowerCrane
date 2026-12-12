@@ -56,9 +56,12 @@ func (e *RolloutEngine) lock(rolloutID string) func() {
 // start as "unchanged". nil plans every Application.
 //
 // codeHeads maps each Application to its code's commit (see appInputs).
+//
+// prunes are Applications removed from the manifests: they come last and
+// are destroyed (see prune.go).
 func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manifest.Application,
-	reasons map[string]planReason, codeHeads map[string]string) {
-	if len(apps) == 0 {
+	reasons map[string]planReason, codeHeads map[string]string, prunes []pruneItem) {
+	if len(apps) == 0 && len(prunes) == 0 {
 		return
 	}
 	byName := map[string]*manifest.Application{}
@@ -77,6 +80,17 @@ func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manif
 			it.Status, it.Message = db.ItemUnchanged, "Not planned: none of its files changed since it was last applied"
 		}
 		r.Items = append(r.Items, it)
+	}
+	for _, p := range prunes {
+		r.Items = append(r.Items, &db.RolloutItem{
+			Application: p.Name,
+			Position:    len(r.Items),
+			DependsOn:   p.DependsOn,
+			SourceSHA:   p.SourceSHA,
+			Prune:       true,
+			Status:      p.Status,
+			Message:     p.Message,
+		})
 	}
 	if err := e.store.Create(r); err != nil {
 		log.Printf("rollout: %s: failed to create rollout for %s: %v", repo.FullName, short(sha), err)
@@ -212,7 +226,11 @@ func (e *RolloutEngine) startItem(repo *models.Repository, r *db.Rollout, it *db
 		Status:       "pending",
 		Application:  it.Application,
 		Environment:  it.Application,
+		Prune:        it.Prune,
 		Log:          fmt.Sprintf("Rollout of %s (position %d)", short(r.CommitSHA), it.Position+1),
+	}
+	if it.Prune {
+		plan.Log = fmt.Sprintf("Rollout of %s (position %d): removed from the manifests, planning its destroy", short(r.CommitSHA), it.Position+1)
 	}
 	if err := e.ops.operationStore.Create(plan); err != nil {
 		it.Status, it.Message = db.ItemFailed, "Failed to create the plan: "+err.Error()
@@ -240,6 +258,8 @@ func (e *RolloutEngine) recordPlanOutcome(it *db.RolloutItem) {
 	switch {
 	case plan.Status == "failed":
 		it.Status, it.Message = db.ItemFailed, firstLine(plan.Error)
+	case !plan.HasChanges && it.Prune:
+		it.Status, it.Message = db.ItemDestroyed, "Nothing left to destroy"
 	case !plan.HasChanges:
 		it.Status, it.Message = db.ItemNoChanges, ""
 	case plan.AwaitingConfirmation:
@@ -258,7 +278,7 @@ func (e *RolloutEngine) applyOf(plan *db.Operation) *db.Operation {
 		return nil
 	}
 	for _, op := range ops {
-		if op.Type == "apply" && op.SourcePlanID == plan.ID {
+		if (op.Type == "apply" || op.Type == "destroy") && op.SourcePlanID == plan.ID {
 			return op
 		}
 	}
@@ -266,10 +286,12 @@ func (e *RolloutEngine) applyOf(plan *db.Operation) *db.Operation {
 }
 
 func (e *RolloutEngine) setFromApply(it *db.RolloutItem, apply *db.Operation) {
-	switch apply.Status {
-	case "success":
+	switch {
+	case apply.Status == "success" && it.Prune:
+		it.Status, it.Message = db.ItemDestroyed, ""
+	case apply.Status == "success":
 		it.Status, it.Message = db.ItemApplied, ""
-	case "failed":
+	case apply.Status == "failed":
 		it.Status, it.Message = db.ItemFailed, firstLine(apply.Error)
 	default:
 		it.Status, it.Message = db.ItemApplying, ""

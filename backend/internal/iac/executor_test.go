@@ -95,6 +95,23 @@ func TestPlanThroughTheRunner(t *testing.T) {
 	}
 }
 
+func TestDestroyPlan(t *testing.T) {
+	fakeTofu(t)
+	repo := t.TempDir()
+	var live bytes.Buffer
+	e := NewExecutor(ExecutorConfig{
+		RepoPath: repo, PlanFile: filepath.Join(t.TempDir(), "op.tfplan"), Log: &live, DestroyPlan: true,
+		Runner: &LocalRunner{BaseEnv: func() []string { return []string{"PATH=" + os.Getenv("PATH")} }},
+	})
+	defer e.Close()
+	if res, err := e.Plan(); err != nil || res.HasError {
+		t.Fatalf("plan: %v %+v", err, res)
+	}
+	if !strings.Contains(live.String(), " -destroy") {
+		t.Errorf("a destroy plan must run plan -destroy:\n%s", live.String())
+	}
+}
+
 func TestPlanMissingWorkingDir(t *testing.T) {
 	e := NewExecutor(ExecutorConfig{RepoPath: t.TempDir(), WorkingDir: "nope"})
 	if _, err := e.Plan(); err == nil {

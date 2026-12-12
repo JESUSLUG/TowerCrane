@@ -43,6 +43,10 @@ type Operation struct {
 	// Location, or "code:<backend>" / "local" without spec.state), so
 	// TowerCrane notices when an Application's state moves.
 	StateLocation string `json:"state_location,omitempty"`
+	// Prune marks the plan (and its destroy) of an Application whose
+	// manifest was removed: it runs with the manifest and code of its last
+	// apply, and plans to destroy everything.
+	Prune bool `json:"prune"`
 
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at,omitempty"`
@@ -103,6 +107,7 @@ func (os *OperationStore) CreateTables() error {
 		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS source_commit_sha VARCHAR(40)`,
 		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS state_location TEXT`,
 		`CREATE INDEX IF NOT EXISTS idx_operations_application ON operations(repository_id, application)`,
+		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS prune BOOLEAN NOT NULL DEFAULT FALSE`,
 	} {
 		if _, err := os.db.Exec(m); err != nil {
 			return err
@@ -115,14 +120,14 @@ const operationColumns = `id, repository_id, user_id, type, status, environment,
 	COALESCE(commit_sha, ''), COALESCE(plan, ''), COALESCE(log, ''), COALESCE(error, ''),
 	emergency, has_changes, awaiting_confirmation, COALESCE(policy_note, ''), COALESCE(plan_file, ''),
 	COALESCE(source_plan_id::text, ''), created_at, started_at, completed_at,
-	COALESCE(source_commit_sha, COALESCE(commit_sha, '')), COALESCE(plan_sha256, ''), COALESCE(state_location, '')`
+	COALESCE(source_commit_sha, COALESCE(commit_sha, '')), COALESCE(plan_sha256, ''), COALESCE(state_location, ''), prune`
 
 func scanOperation(row interface{ Scan(...any) error }) (*Operation, error) {
 	op := &Operation{}
 	err := row.Scan(&op.ID, &op.RepositoryID, &op.UserID, &op.Type, &op.Status, &op.Environment, &op.Application, &op.WorkingDir,
 		&op.CommitSHA, &op.Plan, &op.Log, &op.Error,
 		&op.Emergency, &op.HasChanges, &op.AwaitingConfirmation, &op.PolicyNote, &op.PlanFile,
-		&op.SourcePlanID, &op.CreatedAt, &op.StartedAt, &op.CompletedAt, &op.SourceCommitSHA, &op.PlanSHA256, &op.StateLocation)
+		&op.SourcePlanID, &op.CreatedAt, &op.StartedAt, &op.CompletedAt, &op.SourceCommitSHA, &op.PlanSHA256, &op.StateLocation, &op.Prune)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +151,10 @@ func (os *OperationStore) Create(op *Operation) error {
 	op.CreatedAt = time.Now()
 	_, err := os.db.Exec(`
 	INSERT INTO operations (id, repository_id, user_id, type, status, environment, working_dir, log,
-		emergency, source_plan_id, commit_sha, created_at, application)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::uuid, NULLIF($11, ''), $12, $13)`,
+		emergency, source_plan_id, commit_sha, created_at, application, prune)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::uuid, NULLIF($11, ''), $12, $13, $14)`,
 		op.ID, op.RepositoryID, op.UserID, op.Type, op.Status, op.Environment, op.WorkingDir, op.Log,
-		op.Emergency, op.SourcePlanID, op.CommitSHA, op.CreatedAt, op.Application)
+		op.Emergency, op.SourcePlanID, op.CommitSHA, op.CreatedAt, op.Application, op.Prune)
 	return err
 }
 
@@ -195,6 +200,29 @@ func (os *OperationStore) GetLastApplyOrDestroy(repositoryID, application string
 	return scanOperation(os.db.QueryRow(`SELECT `+operationColumns+` FROM operations
 		WHERE repository_id = $1 AND application = $2 AND type IN ('apply', 'destroy') AND status = 'success'
 		ORDER BY COALESCE(completed_at, created_at) DESC LIMIT 1`, repositoryID, application))
+}
+
+// ListDeployed returns, for every Application of a repository whose latest
+// successful apply or destroy is an apply (its resources exist), that apply.
+func (os *OperationStore) ListDeployed(repositoryID string) ([]*Operation, error) {
+	rows, err := os.db.Query(`SELECT `+operationColumns+` FROM (
+			SELECT DISTINCT ON (application) * FROM operations
+			WHERE repository_id = $1 AND COALESCE(application, '') <> '' AND type IN ('apply', 'destroy') AND status = 'success'
+			ORDER BY application, COALESCE(completed_at, created_at) DESC
+		) last WHERE type = 'apply' AND commit_sha IS NOT NULL ORDER BY application`, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Operation{}
+	for rows.Next() {
+		op, err := scanOperation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
 }
 
 // GetLatestByApplication returns an Application's most recent operation

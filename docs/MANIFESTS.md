@@ -85,8 +85,13 @@ every unit that includes it.
 
 After the plan, every planned change is matched against `syncPolicy.rules`. The first matching rule
 decides `auto`, `manual` or `reject`. A change no rule matches gets `syncPolicy.apply`, which is
-`manual` when omitted. A built-in last rule **rejects delete and replace** unless one of the
-Application's rules matches them first. The plan as a whole gets the strictest decision:
+`manual` when omitted. Deletes and replaces are not special: what is merged is applied, so a
+resource removed from the code is destroyed as `syncPolicy.apply` says. An Application that must not lose
+something declares it beforehand with a rule (`actions: [delete]` or `[replace]`, optionally limited to
+some `resources`) and `manual` or `reject`; Terraform's `lifecycle { prevent_destroy = true }` still works
+too. Remember that a delete in a plan doesn't always mean you removed something: renaming a resource
+without a `moved` block, changing a `for_each` key or an argument that forces a new resource also plan
+deletes or replaces. The plan as a whole gets the strictest decision:
 
 | Decision | Effect |
 |---|---|
@@ -97,6 +102,39 @@ Application's rules matches them first. The plan as a whole gets the strictest d
 The **first apply** of an Application ("onboarding") has nothing to compare against. The edit
 scope is skipped, the plan guard still applies, and it always waits for an approver's "yes",
 even with `apply: auto`.
+
+### Removing an Application
+
+Removing an Application's manifest (or one of its groups from `spec.groups`) destroys it. The next
+rollout gets a **Removed** item for every instance that is applied and no longer declared. It comes after
+the others, and removed instances that depended on it go first. TowerCrane plans `destroy` with the manifest and
+the code of its **last apply** (the files may be gone from the current commit), and that manifest's
+`syncPolicy` decides as for any plan:
+
+```yaml
+syncPolicy:
+  apply: auto            # removed -> destroyed without asking
+  rules:
+    - when:
+        actions: [delete]
+      apply: manual      # removed -> the destroy waits for a "yes" (reject: it is kept)
+```
+
+The rule must be merged **before** the manifest is removed: a removed manifest says nothing any more.
+Confirming applies exactly that destroy plan. A rejected destroy leaves the resources in the cloud. Later
+rollouts show it as rejected without planning again, and "Retry" plans it again. If the Application comes
+back, it starts over with a first apply.
+
+TowerCrane does not destroy (and logs why) when it can't be sure the Application is gone:
+
+- a manifest of the new commit is invalid (it may still be declared there);
+- the new commit declares no Application at all (like Argo CD's `allowEmpty: false`: more likely a moved
+  manifests folder than a decision);
+- another Application of the same group (or without groups) uses the same code (same repository and
+  `source.path`): a rename. Destroying would remove what the new one manages. Destroy the old instance
+  by hand if it really is gone (the destroy button or an emergency destroy). Instances of other groups
+  don't count: each group has its own state, so removing `prod` from `groups: [sandbox, prod]` destroys
+  only the prod instance.
 
 ## Merging is the approval
 

@@ -349,7 +349,13 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 			}
 		}
 	}
-	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads)
+	// What was applied and is no longer declared is destroyed, as its last
+	// applied manifest says (see prune.go).
+	prunes := h.removedApps(ctx, project, apps, layout)
+	for _, p := range prunes {
+		log.Printf("rollout: %s %s: %s was removed from the manifests: destroying it", project.FullName, short(configHead), p.Name)
+	}
+	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads, prunes)
 }
 
 // compareFunc lists the files changed between two commits of a repository
