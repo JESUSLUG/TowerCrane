@@ -22,6 +22,11 @@ func TestPrepareStateAgainstHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer database.Close()
+	unlock, err := db.LockSchema(database) // test packages share the database
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	repos := db.NewRepositoryStore(database)
 	ops := db.NewOperationStore(database)
 	projects := db.NewProjectStore(database, repos)
