@@ -9,6 +9,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // Block addresses used by Application manifests (spec.editScope.rules.blocks):
@@ -24,6 +25,10 @@ import (
 //
 // A `locals { }` block is split into one local.<name> per attribute, so a
 // manifest can allow changing one local without allowing all of them.
+// Likewise Terragrunt's `inputs = { ... }` is split into one inputs.<key>
+// per key when it is an object literal (the pattern "inputs" still allows
+// all of them). Any other expression (merge(...), a local) stays a single
+// "inputs" symbol, which a per-key rule doesn't allow.
 
 // fileSymbol is one addressable piece of a .tf file.
 type fileSymbol struct {
@@ -49,10 +54,15 @@ func parseSymbols(filename, content string) ([]fileSymbol, error) {
 
 	var out []fileSymbol
 	for name, attr := range body.Attributes {
-		// Top-level attributes are not valid Terraform; still track them so
-		// a change is never invisible.
-		// Terragrunt's `inputs = {...}`; not valid in plain Terraform, still
-		// tracked so a change is never invisible.
+		if name == "inputs" {
+			if keys, ok := inputKeys(attr.Expr, text); ok {
+				out = append(out, keys...)
+				continue
+			}
+		}
+		// Top-level attributes are not valid Terraform (Terragrunt's inputs
+		// that aren't an object literal, for one); still track them so a
+		// change is never invisible.
 		out = append(out, fileSymbol{id: name, text: text(attr.SrcRange), refs: attr.Expr.Variables()})
 	}
 	for _, b := range body.Blocks {
@@ -82,6 +92,33 @@ func parseSymbols(filename, content string) ([]fileSymbol, error) {
 		out = append(out, fileSymbol{id: id, text: text(b.Range()), refs: bodyRefs(b.Body), body: b.Body})
 	}
 	return out, nil
+}
+
+// inputKeys splits Terragrunt's `inputs = { key = value, ... }` into one
+// symbol per key (inputs.<key>). ok is false when inputs isn't an object
+// literal with plain keys: then it stays one symbol.
+func inputKeys(expr hclsyntax.Expression, text func(hcl.Range) string) ([]fileSymbol, bool) {
+	obj, ok := expr.(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		return nil, false
+	}
+	out := make([]fileSymbol, 0, len(obj.Items))
+	for _, item := range obj.Items {
+		key := hcl.ExprAsKeyword(item.KeyExpr)
+		if key == "" {
+			v, diags := item.KeyExpr.Value(nil)
+			if diags.HasErrors() || !v.Type().Equals(cty.String) || v.IsNull() {
+				return nil, false
+			}
+			key = v.AsString()
+		}
+		if key == "" || strings.ContainsAny(key, ". ") {
+			return nil, false
+		}
+		r := hcl.RangeBetween(item.KeyExpr.Range(), item.ValueExpr.Range())
+		out = append(out, fileSymbol{id: "inputs." + key, text: text(r), refs: item.ValueExpr.Variables()})
+	}
+	return out, true
 }
 
 // bodyRefs collects every traversal referenced anywhere in a block body.
@@ -172,6 +209,10 @@ func refSymbol(t hcl.Traversal) (string, bool) {
 		if n, ok := attr(1); ok {
 			return "local." + n, true
 		}
+	case "dependency": // Terragrunt: dependency.<name>.outputs...
+		if n, ok := attr(1); ok {
+			return "dependency." + n, true
+		}
 	case "module":
 		if n, ok := attr(1); ok {
 			return "module." + n, true
@@ -205,6 +246,9 @@ type moduleModel struct {
 	// terragrunt.hcl ("" otherwise). Its blocks (inputs, dependency...) are
 	// symbols too, and its module source becomes the root module.
 	unitDir string
+	// moduleRoot is the unit's module source directory ("" when it is
+	// remote): where inputs.<key> arrives as variable.<key>.
+	moduleRoot string
 	// extraFiles are files outside the module tree that still belong to the
 	// Application (e.g. the root.hcl a Terragrunt unit includes).
 	extraFiles map[string]bool
@@ -270,7 +314,13 @@ func buildModel(files map[string]string, rootDir string) *moduleModel {
 		m.prefixes[rootDir] = nil // part of the Application, but holds no resources
 		if syms, err := parseSymbols(path.Join(rootDir, "terragrunt.hcl"), unit); err == nil {
 			for _, sym := range syms {
-				m.symbols[symKey{rootDir, sym.id}] = &symInfo{file: path.Join(rootDir, "terragrunt.hcl")}
+				info := &symInfo{file: path.Join(rootDir, "terragrunt.hcl")}
+				for _, t := range sym.refs {
+					if id, ok := refSymbol(t); ok && id != sym.id {
+						info.refs = append(info.refs, id)
+					}
+				}
+				m.symbols[symKey{rootDir, sym.id}] = info
 			}
 		}
 		for _, inc := range terragruntIncludes(files, rootDir, unit) {
@@ -285,6 +335,9 @@ func buildModel(files map[string]string, rootDir string) *moduleModel {
 		}
 	}
 
+	if m.unitDir != "" && moduleRoot != m.unitDir {
+		m.moduleRoot = moduleRoot
+	}
 	type item struct{ dir, prefix string }
 	var queue []item
 	if moduleRoot != "" && moduleRoot != m.unitDir {

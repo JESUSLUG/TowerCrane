@@ -91,6 +91,9 @@ func (d *appDecision) Describe() string {
 		for _, v := range d.Violations {
 			b.WriteString("\n  - " + v.String())
 		}
+		if s := tfmap.Suggest(d.App, d.Violations); s != "" {
+			b.WriteString("\n" + s)
+		}
 	}
 	return b.String()
 }
@@ -180,6 +183,7 @@ func (oh *OperationHandler) evaluateApp(repoID string, ws *appWorkspace) (*appDe
 type planReview struct {
 	Violations []tfmap.Violation
 	Decision   manifest.Decision
+	app        *manifest.Application
 }
 
 func reviewPlan(executor *iac.Executor, planFile string, dec *appDecision) (*planReview, error) {
@@ -200,13 +204,20 @@ func reviewPlan(executor *iac.Executor, planFile string, dec *appDecision) (*pla
 	return &planReview{
 		Violations: tfmap.PlanGate(dec.planApp(), dec.Files, gate),
 		Decision:   dec.App.Decide(rules),
+		app:        dec.App,
 	}, nil
 }
 
 // blockedReason explains why a reviewed plan can't be applied, or "".
 func (r *planReview) blockedReason() string {
 	if len(r.Violations) > 0 {
-		return describeViolations("The plan changes things outside the Application's editScope:", r.Violations)
+		msg := describeViolations("The plan changes things outside the Application's editScope:", r.Violations)
+		if r.app != nil {
+			if s := tfmap.Suggest(r.app, r.Violations); s != "" {
+				msg += "\n" + s
+			}
+		}
+		return msg
 	}
 	if r.Decision.Apply == manifest.ApplyReject {
 		return describeReasons("Rejected by the Application's syncPolicy rules:", r.Decision.Reasons)

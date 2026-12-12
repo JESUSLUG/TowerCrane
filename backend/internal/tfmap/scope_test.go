@@ -363,7 +363,7 @@ func TestTerragruntUnits(t *testing.T) {
 		t.Errorf("inputs change should be allowed, got %v", v)
 	}
 	deps := tgApp(t, "secret-manager", "    rules:\n      - files: [\"secret-manager/terragrunt.hcl\"]\n        blocks: [\"dependency.*\"]\n")
-	if v := DiffGate(deps, files, changed, []string{"secret-manager/terragrunt.hcl"}); len(v) != 1 || v[0].Block != "inputs" {
+	if v := DiffGate(deps, files, changed, []string{"secret-manager/terragrunt.hcl"}); len(v) != 1 || v[0].Block != "inputs.name" {
 		t.Errorf("inputs change must be blocked when only dependency blocks are allowed, got %v", v)
 	}
 
@@ -377,8 +377,136 @@ func TestTerragruntUnits(t *testing.T) {
 	if !res.Matches("aws_lambda_function.this") || res.Matches("aws_iam_role.lambda") {
 		t.Errorf("got %v", res.Describe())
 	}
-	all := Allowed(tgApp(t, "lambdas/servicio-1", "    rules:\n      - files: [\"lambdas/servicio-1/terragrunt.hcl\"]\n        blocks: [\"inputs\"]\n        dependents: true\n"), files)
-	if !all.Matches("aws_iam_role.lambda") {
-		t.Error("inputs with dependents feed the whole module")
+	inputs := Allowed(tgApp(t, "lambdas/servicio-1", "    rules:\n      - files: [\"lambdas/servicio-1/terragrunt.hcl\"]\n        blocks: [\"inputs\"]\n        dependents: true\n"), files)
+	if !inputs.Matches("aws_lambda_function.this") || inputs.Matches("aws_iam_role.lambda") {
+		t.Errorf("inputs with dependents reach what uses their variables (the function), not the role: %v", inputs.Describe())
 	}
+}
+
+func webUnitRepo(inputs string) map[string]string {
+	return map[string]string{
+		"us-east-1/web/terragrunt.hcl": "terraform {\n  source = \"../../modules//web\"\n}\n\ndependency \"vpc\" {\n  config_path = \"../vpc\"\n}\n\n" + inputs,
+		"modules/web/main.tf": `variable "name" {}
+variable "environment" {}
+variable "subnet_id" {
+  default = ""
+}
+
+resource "aws_security_group" "web" {
+  name = var.name
+}
+
+resource "aws_instance" "web" {
+  subnet_id = var.subnet_id
+  user_data = jsonencode(var.environment)
+}
+
+resource "aws_iam_role" "web" {
+  name = "fixed"
+}
+`,
+	}
+}
+
+const webInputs = `inputs = {
+  name        = "towercrane-web"
+  subnet_id   = dependency.vpc.outputs.subnet_id
+  environment = {
+    GREETING = "hola"
+  }
+}
+`
+
+func TestInputKeysAreBlocks(t *testing.T) {
+	old := webUnitRepo(webInputs)
+	unit := "us-east-1/web/terragrunt.hcl"
+	edited := func(from, to string) map[string]string {
+		files := webUnitRepo(strings.Replace(webInputs, from, to, 1))
+		return files
+	}
+	envOnly := tgApp(t, "us-east-1/web", "    rules:\n      - files: [\""+unit+"\"]\n        blocks: [\"inputs.environment\"]\n        dependents: true\n")
+
+	if v := DiffGate(envOnly, old, edited(`"hola"`, `"adios"`), []string{unit}); len(v) != 0 {
+		t.Errorf("changing inputs.environment is allowed, got %v", v)
+	}
+	if v := DiffGate(envOnly, old, edited(`"towercrane-web"`, `"other"`), []string{unit}); len(v) != 1 || v[0].Block != "inputs.name" {
+		t.Errorf("changing inputs.name is outside a rule for inputs.environment, got %v", v)
+	}
+	if v := DiffGate(envOnly, old, edited("  name ", "  extra = 1\n  name "), []string{unit}); len(v) != 1 || v[0].Block != "inputs.extra" {
+		t.Errorf("adding an input key is a change to that key, got %v", v)
+	}
+	// Reordering keys or reformatting outside them changes nothing.
+	reordered := webUnitRepo("inputs = {\n  environment = {\n    GREETING = \"hola\"\n  }\n  name        = \"towercrane-web\"\n  subnet_id   = dependency.vpc.outputs.subnet_id\n}\n")
+	if v := DiffGate(envOnly, old, reordered, []string{unit}); len(v) != 0 {
+		t.Errorf("reordering keys is not a change, got %v", v)
+	}
+	// inputs that aren't an object literal stay one symbol: a per-key rule
+	// can't allow them (fail closed), the whole "inputs" pattern can.
+	merged := webUnitRepo("inputs = merge({ name = \"x\" }, { environment = {} })\n")
+	if v := DiffGate(envOnly, old, merged, []string{unit}); len(v) == 0 || v[0].Block != "inputs" {
+		t.Errorf("a non-literal inputs must not pass a per-key rule, got %v", v)
+	}
+	whole := tgApp(t, "us-east-1/web", "    rules:\n      - files: [\""+unit+"\"]\n        blocks: [\"inputs\"]\n")
+	if v := DiffGate(whole, old, merged, []string{unit}); len(v) != 0 {
+		t.Errorf("the inputs pattern allows any inputs change, got %v", v)
+	}
+
+	// The plan: inputs.environment reaches var.environment and what uses it.
+	res := Allowed(envOnly, old)
+	if !res.Matches("aws_instance.web") || res.Matches("aws_security_group.web") || res.Matches("aws_iam_role.web") {
+		t.Errorf("inputs.environment with dependents allows only the instance, got %v", res.Describe())
+	}
+	// A dependency flows through the inputs that use it.
+	dep := Allowed(tgApp(t, "us-east-1/web", "    rules:\n      - files: [\""+unit+"\"]\n        blocks: [\"dependency.vpc\"]\n        dependents: true\n"), old)
+	if !dep.Matches("aws_instance.web") || dep.Matches("aws_security_group.web") {
+		t.Errorf("dependency.vpc feeds subnet_id, so the instance only, got %v", dep.Describe())
+	}
+	// A non-literal inputs can't be followed: it may change the whole module.
+	wholeDeps := tgApp(t, "us-east-1/web", "    rules:\n      - files: [\""+unit+"\"]\n        blocks: [\"inputs\"]\n        dependents: true\n")
+	if !Allowed(wholeDeps, merged).Matches("aws_iam_role.web") {
+		t.Error("a non-literal inputs with dependents must allow the whole module")
+	}
+}
+
+func TestViolationMessagesSuggestTheRule(t *testing.T) {
+	old := webUnitRepo(webInputs)
+	unit := "us-east-1/web/terragrunt.hcl"
+	envOnly := tgApp(t, "us-east-1/web", "    rules:\n      - files: [\""+unit+"\"]\n        blocks: [\"inputs.environment\"]\n")
+
+	changed := webUnitRepo(strings.Replace(webInputs, `"towercrane-web"`, `"other"`, 1))
+	changed["modules/web/main.tf"] += "\nresource \"aws_eip\" \"web\" {}\n"
+	vs := DiffGate(envOnly, old, changed, []string{unit, "modules/web/main.tf"})
+	if len(vs) != 2 {
+		t.Fatalf("want 2 violations, got %v", vs)
+	}
+	text := ""
+	for _, v := range vs {
+		text += v.String() + "\n"
+	}
+	text += Suggest(envOnly, vs)
+	for _, want := range []string{
+		"inputs.name: changed, but the editScope rules for this file only allow inputs.environment",
+		"modules/web/main.tf: no editScope rule covers this file (it changes resource.aws_eip.web)",
+		"merge in .towercrane/x.yaml",
+		`- files: ["us-east-1/web/terragrunt.hcl"]` + "\n        blocks: [\"inputs.name\"]",
+		`- files: ["modules/web/main.tf"]` + "\n        blocks: [\"resource.aws_eip.web\"]",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("message misses %q:\n%s", want, text)
+		}
+	}
+
+	plan := PlanGate(envOnly, old, []PlanChange{{Address: "aws_security_group.web", Action: "update"}})
+	if len(plan) != 1 || plan[0].File != "modules/web/main.tf" || plan[0].Block != "resource.aws_security_group.web" {
+		t.Fatalf("the plan violation must name its block and file, got %+v", plan)
+	}
+	if s := Suggest(envOnly, plan); !strings.Contains(s, `blocks: ["resource.aws_security_group.web"]`) || !strings.Contains(s, "dependents: true") {
+		t.Errorf("plan suggestion:\n%s", s)
+	}
+
+	none := tgApp(t, "us-east-1/web", "    rules: []\n")
+	if s := Suggest(none, vs); !strings.Contains(s, "deny by default") || !strings.Contains(s, "all: true") {
+		t.Errorf("an Application without editScope must be told it is deny by default:\n%s", s)
+	}
+	t.Log("\n" + text)
 }

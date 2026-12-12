@@ -1520,8 +1520,13 @@ func matchSegments(pat, segs []string) bool {
 }
 
 // MatchBlock matches a block address ("variable.instance_count") against a
-// pattern where "*" matches any run of characters, dots included.
+// pattern where "*" matches any run of characters, dots included. The
+// pattern "inputs" (a Terragrunt unit's inputs) also matches each of its
+// keys, inputs.<key>.
 func MatchBlock(pattern, address string) bool {
+	if pattern == "inputs" && strings.HasPrefix(address, "inputs.") {
+		return true
+	}
 	re := "^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "$"
 	ok, _ := regexp.MatchString(re, address)
 	return ok

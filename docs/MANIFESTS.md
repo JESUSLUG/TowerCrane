@@ -53,7 +53,19 @@ Each Application name must be unique.
 ## What an Application may change: `editScope`
 
 `editScope` is deny-by-default. Without it, nothing may change. `editScope.all: true` allows
-any change and is meant for sandboxes. Otherwise each rule allows:
+any change and is meant for sandboxes (the plan guard and `syncPolicy` still apply). Narrow rules are
+for where the code's owners and the platform's owners are different people. For example, the apps
+repository may only change a service's configuration, never its module:
+
+```yaml
+editScope:
+  rules:
+    - files: ["us-east-1/web/terragrunt.hcl"]
+      blocks: ["inputs.environment"]   # only this input; "inputs" allows them all
+      dependents: true                 # and what it changes in the plan (the instance)
+```
+
+Each rule allows:
 
 - **`files`:** repository-relative globs. `*` matches within a directory and `**` matches
   across directories.
@@ -77,9 +89,28 @@ The plan check catches what the diff can't see: a `locals` change that ripples i
 resources, `moved {}` and `removed {}` blocks, or drift in the cloud.
 
 For **Terragrunt** units, the unit's `terragrunt.hcl` blocks are addressed as `inputs`,
-`dependency.<name>`, `include.<name>`, `terraform`, `locals`… Its `terraform { source }` module
+`dependency.<name>`, `include.<name>`, `terraform`, `local.<name>`… Its `terraform { source }` module
 is the root module (plan addresses have no `module.` prefix), and an included `root.hcl` belongs to
 every unit that includes it.
+
+`inputs = { ... }` is split per key: `inputs.<key>` allows one input, and `inputs` all of them. With
+`dependents: true` an input is followed into the module as `variable.<key>`, so the plan may change
+only what uses that variable. A `dependency.<name>` reaches what its outputs feed through the inputs.
+When `inputs` isn't an object literal (`merge(...)`, a local), it can't be split. It is then a single
+block that only the `inputs` pattern allows, and with `dependents` it may change the whole module.
+
+When a change is blocked, the message lists every file and block outside the scope, says what the
+rules for that file allow, and ends with the rule to merge in the manifest:
+
+```
+Changes outside the Application's editScope:
+  - us-east-1/web/terragrunt.hcl inputs.name: changed, but the editScope rules for this file only allow inputs.environment
+To allow it, merge in test-us-east-1/web.yaml (add the blocks to an existing rule for the same file, if there is one):
+  editScope:
+    rules:
+      - files: ["us-east-1/web/terragrunt.hcl"]
+        blocks: ["inputs.name"]
+```
 
 ## How a plan is applied: `syncPolicy`
 
