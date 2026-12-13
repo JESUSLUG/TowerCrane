@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -393,7 +395,49 @@ type PlannedChange struct {
 	Address string   `json:"address"`
 	Mode    string   `json:"mode"` // managed or data
 	Actions []string `json:"actions"`
+	// Before/After are the resource's values (nil when it doesn't exist on
+	// that side); AfterUnknown marks values only known after apply.
+	Before, After, AfterUnknown any `json:"-"`
+	// ConfigKeys are the top-level attributes and nested blocks the code
+	// sets for this resource (from the plan's configuration): everything
+	// else is computed by the provider.
+	ConfigKeys []string `json:"-"`
 }
+
+// planModule is a module of the plan JSON's configuration section.
+type planModule struct {
+	Resources []struct {
+		Mode        string                     `json:"mode"`
+		Type        string                     `json:"type"`
+		Name        string                     `json:"name"`
+		Expressions map[string]json.RawMessage `json:"expressions"`
+	} `json:"resources"`
+	ModuleCalls map[string]struct {
+		Module planModule `json:"module"`
+	} `json:"module_calls"`
+}
+
+// configKeys indexes the attributes each resource of the configuration sets,
+// by "<module path without instance keys>|<mode>.<type>.<name>".
+func configKeys(m planModule, prefix string, out map[string][]string) {
+	for _, r := range m.Resources {
+		keys := make([]string, 0, len(r.Expressions))
+		for k := range r.Expressions {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out[prefix+"|"+r.Mode+"."+r.Type+"."+r.Name] = keys
+	}
+	for name, call := range m.ModuleCalls {
+		p := "module." + name
+		if prefix != "" {
+			p = prefix + "." + p
+		}
+		configKeys(call.Module, p, out)
+	}
+}
+
+var moduleKeyRe = regexp.MustCompile(`\[[^\]]*\]`)
 
 // ShowPlan reads a saved plan with `tofu show -json` and returns its
 // resource changes. It needs the providers the plan was made with: in a new
@@ -421,21 +465,44 @@ func (e *Executor) ShowPlan(planFile string) ([]PlannedChange, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tofu show failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
+	return parsePlanJSON(out.Bytes())
+}
+
+// parsePlanJSON reads the resource changes of `tofu show -json`.
+func parsePlanJSON(data []byte) ([]PlannedChange, error) {
 	var doc struct {
 		ResourceChanges []struct {
-			Address string `json:"address"`
-			Mode    string `json:"mode"`
-			Change  struct {
-				Actions []string `json:"actions"`
+			Address       string `json:"address"`
+			ModuleAddress string `json:"module_address"`
+			Mode          string `json:"mode"`
+			Type          string `json:"type"`
+			Name          string `json:"name"`
+			Change        struct {
+				Actions      []string `json:"actions"`
+				Before       any      `json:"before"`
+				After        any      `json:"after"`
+				AfterUnknown any      `json:"after_unknown"`
 			} `json:"change"`
 		} `json:"resource_changes"`
+		Configuration struct {
+			RootModule planModule `json:"root_module"`
+		} `json:"configuration"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("failed to read the plan JSON: %w", err)
 	}
+	keys := map[string][]string{}
+	configKeys(doc.Configuration.RootModule, "", keys)
 	changes := make([]PlannedChange, 0, len(doc.ResourceChanges))
 	for _, rc := range doc.ResourceChanges {
-		changes = append(changes, PlannedChange{Address: rc.Address, Mode: rc.Mode, Actions: rc.Change.Actions})
+		mode := "managed"
+		if rc.Mode == "data" {
+			mode = "data"
+		}
+		module := moduleKeyRe.ReplaceAllString(rc.ModuleAddress, "")
+		changes = append(changes, PlannedChange{Address: rc.Address, Mode: rc.Mode, Actions: rc.Change.Actions,
+			Before: rc.Change.Before, After: rc.Change.After, AfterUnknown: rc.Change.AfterUnknown,
+			ConfigKeys: keys[module+"|"+mode+"."+rc.Type+"."+rc.Name]})
 	}
 	return changes, nil
 }

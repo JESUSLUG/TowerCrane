@@ -377,6 +377,14 @@ type EditRule struct {
 	// Dependents also allows the plan to change resources that use the
 	// allowed blocks, directly or through other blocks and modules.
 	Dependents bool `yaml:"dependents" json:"dependents"`
+	// Attributes limits which attributes of the resources this rule allows
+	// (its blocks and, with dependents, what they reach) may change:
+	// "instance_type", "tags", "tags.Owner", "ingress.*". Empty: any.
+	// Checked on the real plan, so creating or deleting such a resource is
+	// not allowed by this rule.
+	Attributes []string `yaml:"attributes" json:"attributes,omitempty"`
+	// Exclude removes attributes from what the rule allows ("ami").
+	Exclude []string `yaml:"exclude" json:"exclude,omitempty"`
 }
 
 type Display struct {
@@ -795,6 +803,13 @@ func (a *Application) validate() error {
 		for _, b := range r.Blocks {
 			if !blockPatRe.MatchString(b) {
 				return fmt.Errorf("spec.editScope.rules[%d].blocks: invalid block pattern %q", i, b)
+			}
+		}
+		for field, list := range map[string][]string{"attributes": r.Attributes, "exclude": r.Exclude} {
+			for _, p := range list {
+				if !blockPatRe.MatchString(p) {
+					return fmt.Errorf("spec.editScope.rules[%d].%s: invalid attribute pattern %q", i, field, p)
+				}
 			}
 		}
 	}

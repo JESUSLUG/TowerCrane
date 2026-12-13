@@ -198,7 +198,8 @@ func reviewPlan(executor *iac.Executor, planFile string, dec *appDecision) (*pla
 			continue
 		}
 		action := tfmap.PlanActionFromTofu(c.Actions)
-		gate = append(gate, tfmap.PlanChange{Address: c.Address, Action: action})
+		gate = append(gate, tfmap.PlanChange{Address: c.Address, Action: action, Detailed: true,
+			Before: c.Before, After: c.After, AfterUnknown: c.AfterUnknown, ConfigKeys: c.ConfigKeys})
 		rules = append(rules, manifest.PlannedChange{Address: c.Address, Action: action})
 	}
 	return &planReview{
