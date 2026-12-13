@@ -115,20 +115,20 @@ func TestDecideRules(t *testing.T) {
 		want    string
 	}{
 		{"only new secrets: auto", []PlannedChange{
-			{"aws_secretsmanager_secret.db", ActionCreate},
-			{"module.x.aws_secretsmanager_secret_version.db[0]", ActionCreate},
+			{Address: "aws_secretsmanager_secret.db", Action: ActionCreate},
+			{Address: "module.x.aws_secretsmanager_secret_version.db[0]", Action: ActionCreate},
 		}, ApplyAuto},
 		{"secret updated: default manual", []PlannedChange{
-			{"aws_secretsmanager_secret.db", ActionCreate},
-			{"aws_secretsmanager_secret.other", ActionUpdate},
+			{Address: "aws_secretsmanager_secret.db", Action: ActionCreate},
+			{Address: "aws_secretsmanager_secret.other", Action: ActionUpdate},
 		}, ApplyManual},
-		{"anything else created: manual", []PlannedChange{{"aws_iam_role.r", ActionCreate}}, ApplyManual},
+		{"anything else created: manual", []PlannedChange{{Address: "aws_iam_role.r", Action: ActionCreate}}, ApplyManual},
 		{"deleting a secret: reject", []PlannedChange{
-			{"aws_secretsmanager_secret.db", ActionCreate},
-			{"aws_secretsmanager_secret.old", ActionDelete},
+			{Address: "aws_secretsmanager_secret.db", Action: ActionCreate},
+			{Address: "aws_secretsmanager_secret.old", Action: ActionDelete},
 		}, ApplyReject},
-		{"replace without a rule: syncPolicy.apply", []PlannedChange{{"aws_lambda_function.f", ActionReplace}}, ApplyManual},
-		{"no-ops ignored: auto", []PlannedChange{{"aws_vpc.main", ""}}, ApplyAuto},
+		{"replace without a rule: syncPolicy.apply", []PlannedChange{{Address: "aws_lambda_function.f", Action: ActionReplace}}, ApplyManual},
+		{"no-ops ignored: auto", []PlannedChange{{Address: "aws_vpc.main", Action: ""}}, ApplyAuto},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -149,7 +149,7 @@ func TestDeletesFollowSyncPolicyUnlessARuleSaysOtherwise(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, action := range []string{ActionDelete, ActionReplace} {
-		if d := plain.Decide([]PlannedChange{{"aws_s3_bucket.b", action}}); d.Apply != ApplyAuto {
+		if d := plain.Decide([]PlannedChange{{Address: "aws_s3_bucket.b", Action: action}}); d.Apply != ApplyAuto {
 			t.Errorf("%s without a rule must follow syncPolicy.apply (auto), got %s", action, d.Apply)
 		}
 	}
@@ -159,10 +159,10 @@ func TestDeletesFollowSyncPolicyUnlessARuleSaysOtherwise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := guarded.Decide([]PlannedChange{{"aws_s3_bucket.b", ActionDelete}}); d.Apply != ApplyManual {
+	if d := guarded.Decide([]PlannedChange{{Address: "aws_s3_bucket.b", Action: ActionDelete}}); d.Apply != ApplyManual {
 		t.Errorf("a delete rule declared beforehand must win, got %s", d.Apply)
 	}
-	if d := guarded.Decide([]PlannedChange{{"aws_s3_bucket.b", ActionReplace}}); d.Apply != ApplyAuto {
+	if d := guarded.Decide([]PlannedChange{{Address: "aws_s3_bucket.b", Action: ActionReplace}}); d.Apply != ApplyAuto {
 		t.Errorf("replace isn't covered by the delete rule: syncPolicy.apply, got %s", d.Apply)
 	}
 }
@@ -605,5 +605,108 @@ func TestFindProject(t *testing.T) {
 	bad := strings.Replace(projectYAML, "acme/apps", "not a repo", 1)
 	if _, err := FindProject(map[string]string{"project.yaml": bad}); err == nil {
 		t.Error("invalid source must be refused")
+	}
+}
+
+const appRunnerManifest = `apiVersion: towercrane.io/v1alpha1
+kind: Application
+metadata:
+  name: web
+spec:
+  source:
+    path: us-east-1/web
+  syncPolicy:
+    apply: GLOBAL
+    rules:
+      - when:
+          actions: [update]
+          resources: ["aws_apprunner_service.this"]
+          attributes: ["*.runtime_environment_variables"]
+        apply: auto
+      - when:
+          actions: [update]
+          resources: ["aws_apprunner_service.this"]
+          attributes: ["*.runtime_environment_secrets"]
+        apply: manual
+      - when:
+          resources: ["aws_iam_role_policy.read_secrets"]
+        apply: manual
+      - when:
+          actions: [update]
+          resources: ["aws_apprunner_service.this"]
+          attributes: ["instance_configuration.cpu", "instance_configuration.memory"]
+        apply: CPU
+      - when:
+          actions: [delete, replace]
+          resources: ["aws_apprunner_service.this"]
+        apply: reject
+`
+
+func TestDecidePerAttribute(t *testing.T) {
+	load := func(global, cpu string) *Application {
+		m := strings.NewReplacer("GLOBAL", global, "CPU", cpu).Replace(appRunnerManifest)
+		a, err := Parse(".towercrane/web.yaml", []byte(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	const env = "source_configuration.image_repository.image_configuration.runtime_environment_variables.GREETING"
+	const secret = "source_configuration.image_repository.image_configuration.runtime_environment_secrets.API_KEY"
+	svc := func(attrs ...string) PlannedChange {
+		return PlannedChange{Address: "aws_apprunner_service.this", Action: ActionUpdate, Detailed: true, Attributes: attrs}
+	}
+	policy := PlannedChange{Address: "aws_iam_role_policy.read_secrets", Action: ActionUpdate, Detailed: true}
+
+	a := load("manual", "manual")
+	cases := []struct {
+		name    string
+		app     *Application
+		changes []PlannedChange
+		want    string
+	}{
+		{"only envs: auto", a, []PlannedChange{svc(env)}, ApplyAuto},
+		{"a secret: manual", a, []PlannedChange{svc(secret), policy}, ApplyManual},
+		{"envs and a secret: the strictest", a, []PlannedChange{svc(env, secret)}, ApplyManual},
+		{"cpu: manual", a, []PlannedChange{svc("instance_configuration.cpu")}, ApplyManual},
+		{"port: no rule, the global", a, []PlannedChange{svc("source_configuration.image_repository.image_configuration.port")}, ApplyManual},
+		{"rename (replace): reject", a, []PlannedChange{{Address: "aws_apprunner_service.this", Action: ActionReplace, Detailed: true, Attributes: []string{"service_name"}}}, ApplyReject},
+		// Global auto: what no rule covers applies on its own, the secret never.
+		{"global auto, port: auto", load("auto", "manual"), []PlannedChange{svc("source_configuration.image_repository.image_configuration.port")}, ApplyAuto},
+		{"global auto, envs and a secret: manual", load("auto", "manual"), []PlannedChange{svc(env, secret)}, ApplyManual},
+		// The user's question: cpu/memory auto, plus a secret: the whole plan waits.
+		{"cpu auto plus a secret: manual", load("auto", "auto"), []PlannedChange{svc("instance_configuration.cpu", "instance_configuration.memory", secret), policy}, ApplyManual},
+		// Without the plan's values an attribute rule can't be trusted.
+		{"no attribute values: at least manual", load("auto", "auto"), []PlannedChange{{Address: "aws_apprunner_service.this", Action: ActionUpdate}}, ApplyManual},
+		// Creating it: attribute rules don't apply, the global does.
+		{"create: the global", load("auto", "auto"), []PlannedChange{{Address: "aws_apprunner_service.this", Action: ActionCreate, Detailed: true}}, ApplyAuto},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := c.app.Decide(c.changes)
+			if d.Apply != c.want {
+				t.Errorf("Decide = %s (%v), want %s", d.Apply, d.Reasons, c.want)
+			}
+		})
+	}
+
+	d := load("auto", "auto").Decide([]PlannedChange{svc("instance_configuration.cpu", "instance_configuration.memory", secret), policy})
+	reasons, auto := strings.Join(d.Reasons, "\n"), strings.Join(d.Auto, "\n")
+	if !strings.Contains(reasons, "runtime_environment_secrets.API_KEY): manual by syncPolicy.rules[1]") ||
+		!strings.Contains(reasons, "aws_iam_role_policy.read_secrets (update): manual by syncPolicy.rules[2]") {
+		t.Errorf("reasons:\n%s", reasons)
+	}
+	if !strings.Contains(auto, "(update: instance_configuration.cpu, instance_configuration.memory): auto by syncPolicy.rules[3]") {
+		t.Errorf("what would apply on its own:\n%s", auto)
+	}
+	t.Log("\nmanual:\n" + reasons + "\nwould be auto:\n" + auto)
+}
+
+func TestAttributeRulesOnlyForUpdateAndReplace(t *testing.T) {
+	m := strings.Replace(appRunnerManifest, "actions: [update]\n          resources: [\"aws_apprunner_service.this\"]\n          attributes: [\"*.runtime_environment_variables\"]",
+		"actions: [create]\n          resources: [\"aws_apprunner_service.this\"]\n          attributes: [\"*.runtime_environment_variables\"]", 1)
+	m = strings.NewReplacer("GLOBAL", "manual", "CPU", "manual").Replace(m)
+	if _, err := Parse(".towercrane/web.yaml", []byte(m)); err == nil || !strings.Contains(err.Error(), "only apply to update and replace") {
+		t.Errorf("attributes with create must be rejected, got %v", err)
 	}
 }

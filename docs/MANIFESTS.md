@@ -181,6 +181,54 @@ The **first apply** of an Application ("onboarding") has nothing to compare agai
 scope is skipped, the plan guard still applies, and it always waits for an approver's "yes",
 even with `apply: auto`.
 
+### Attribute rules: `when.attributes`
+
+A rule can also say **which attributes** of an update it covers, so parts of the same resource are applied
+differently. Example: an App Runner service where environment variables apply on their own, but secrets,
+cpu and memory wait for a "yes", and replacing or deleting the service never happens:
+
+```yaml
+syncPolicy:
+  apply: manual            # whatever no rule covers
+  rules:
+    - when:
+        actions: [update]
+        resources: ["aws_apprunner_service.this"]
+        attributes: ["*.runtime_environment_variables"]
+      apply: auto
+    - when:
+        actions: [update]
+        resources: ["aws_apprunner_service.this"]
+        attributes: ["*.runtime_environment_secrets"]
+      apply: manual
+    - when:
+        actions: [update]
+        resources: ["aws_apprunner_service.this"]
+        attributes: ["instance_configuration.cpu", "instance_configuration.memory"]
+      apply: manual
+    - when: {resources: ["aws_iam_role_policy.read_secrets"]}
+      apply: manual
+    - when: {actions: [delete, replace], resources: ["aws_apprunner_service.this"]}
+      apply: reject
+```
+
+- Attribute paths come from the plan (`tofu show -json`), dot-separated without list indexes
+  (`source_configuration.image_repository.image_configuration.runtime_environment_variables.GREETING`).
+  A pattern covers its whole subtree, and `*` matches any part of the path. Only attributes you set in the
+  code count; computed ones (`id`, `arn`, …) are ignored, and a value known only after apply counts as changed.
+- Each changed attribute takes the **first** rule that matches its action, resource and attribute. A rule
+  without `attributes` covers every attribute; a rule with `attributes` covers only those. An attribute no
+  rule covers gets `syncPolicy.apply`. Rules can be stricter or more permissive than the global value.
+- The change, and the whole plan, get the **strictest** decision (`reject` > `manual` > `auto`).
+- `attributes` only work with `update` and `replace`; a create or delete has no "changed attributes", so
+  those rules are skipped and the change is decided as a whole. If the plan has no attribute values,
+  a change an attribute rule could apply to is never decided more leniently than `manual`.
+
+**The plan is never split.** If a PR changes the environment variables (auto) and adds a secret (manual),
+the whole plan waits for a "yes": one resource is one API call, and what is approved must be exactly what is
+applied. The waiting message lists what needs the "yes" and, separately, what would have applied on its own,
+so you can split it into two PRs if you prefer.
+
 ### Removing things: code vs. manifests
 
 The two layers mean different things, so removing them does different things:

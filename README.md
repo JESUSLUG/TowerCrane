@@ -44,7 +44,7 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 
 ## Features
 
-- **Policy as code**: `syncPolicy` decides per change (`auto`, `manual`, `reject`) and `editScope` limits which files and HCL blocks an Application may change (down to
+- **Policy as code**: `syncPolicy` decides per change, down to single attributes (`auto`, `manual`, `reject`; the strictest wins, the plan is applied whole), and `editScope` limits which files and HCL blocks an Application may change (down to
   one Terragrunt input or one attribute of a resource, checked on the plan's values), checked on the diff and again on the real plan; a blocked
   change says which rule to add. The first apply always waits for a "yes". Code removed from git is
   destroyed as the policy says; a removed manifest only stops managing its Application (its resources stay).

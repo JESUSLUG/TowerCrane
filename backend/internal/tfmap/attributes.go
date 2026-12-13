@@ -29,17 +29,7 @@ import (
 // provider computes (id, arn, public_ip...) follows from them.
 
 // attrMatch reports whether an attribute pattern covers a path.
-func attrMatch(pattern, p string) bool {
-	if pattern == p || strings.HasPrefix(p, pattern+".") {
-		return true
-	}
-	if !strings.Contains(pattern, "*") {
-		return false
-	}
-	re := "^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + "(\\..*)?$"
-	ok, _ := regexp.MatchString(re, p)
-	return ok
-}
+func attrMatch(pattern, p string) bool { return manifest.MatchAttribute(pattern, p) }
 
 // limitsAttributes: the rule restricts which attributes may change.
 func limitsAttributes(r manifest.EditRule) bool { return len(r.Attributes) > 0 || len(r.Exclude) > 0 }

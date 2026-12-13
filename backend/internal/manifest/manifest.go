@@ -261,6 +261,27 @@ type When struct {
 	// against the full address (module.x.aws_s3_bucket.b) and against the
 	// resource part alone (aws_s3_bucket.b). Instance keys are ignored.
 	Resources []string `yaml:"resources" json:"resources,omitempty"`
+	// Attributes limits the rule to some attributes of an update or a
+	// replace ("*.runtime_environment_variables", "instance_configuration.cpu").
+	// Each changed attribute is decided by the first rule covering it (a
+	// rule without attributes covers them all), and the change gets the
+	// strictest of its attributes' decisions: a rule for some attributes
+	// never decides for the others.
+	Attributes []string `yaml:"attributes" json:"attributes,omitempty"`
+}
+
+// MatchAttribute reports whether an attribute pattern covers a plan path
+// ("tags" covers "tags.Owner"; "*" matches any run of characters).
+func MatchAttribute(pattern, path string) bool {
+	if pattern == path || strings.HasPrefix(path, pattern+".") {
+		return true
+	}
+	if !strings.Contains(pattern, "*") {
+		return false
+	}
+	re := "^" + strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*`, ".*") + `(\..*)?$`
+	ok, _ := regexp.MatchString(re, path)
+	return ok
 }
 
 // Matches reports whether a planned change matches.
@@ -308,6 +329,10 @@ func StripIndexes(address string) string { return indexRe.ReplaceAllString(addre
 type PlannedChange struct {
 	Address string
 	Action  string // create, update, delete, replace
+	// Detailed: Attributes were read from the plan (the attributes the code
+	// sets that this update/replace changes).
+	Detailed   bool
+	Attributes []string
 }
 
 // Decision is what an Application's rules say about a plan.
@@ -315,34 +340,111 @@ type Decision struct {
 	Apply string `json:"apply"` // auto, manual or reject
 	// Reasons explains the changes that made the decision this strict.
 	Reasons []string `json:"reasons,omitempty"`
+	// Auto lists what would have been applied on its own when the plan as a
+	// whole is not: a plan is applied whole or not at all.
+	Auto []string `json:"auto,omitempty"`
+}
+
+// part is the decision for one change, or for some attributes of it.
+type part struct {
+	apply, why string
+	attrs      []string
+}
+
+// decideChange decides one planned change: per attribute when it is an
+// update/replace with attributes, as a whole otherwise.
+func (a *Application) decideChange(c PlannedChange) []part {
+	rules := a.Spec.SyncPolicy.Rules
+	ruleWhy := func(i int) string { return fmt.Sprintf("syncPolicy.rules[%d]", i) }
+	byAttrs := c.Action == ActionUpdate || c.Action == ActionReplace
+
+	if byAttrs && c.Detailed && len(c.Attributes) > 0 {
+		var parts []part
+		index := map[string]int{}
+		for _, p := range c.Attributes {
+			apply, why := a.ApplyMode(), "syncPolicy.apply"
+			for i, r := range rules {
+				if !r.When.Matches(c.Address, c.Action) {
+					continue
+				}
+				if len(r.When.Attributes) == 0 || matchAnyAttribute(r.When.Attributes, p) {
+					apply, why = r.Apply, ruleWhy(i)
+					break
+				}
+			}
+			key := apply + "|" + why
+			if j, ok := index[key]; ok {
+				parts[j].attrs = append(parts[j].attrs, p)
+				continue
+			}
+			index[key] = len(parts)
+			parts = append(parts, part{apply: apply, why: why, attrs: []string{p}})
+		}
+		return parts
+	}
+
+	// As a whole: rules about some attributes don't apply.
+	apply, why := a.ApplyMode(), "syncPolicy.apply"
+	attrRule := false
+	for i, r := range rules {
+		if !r.When.Matches(c.Address, c.Action) {
+			continue
+		}
+		if len(r.When.Attributes) > 0 {
+			attrRule = attrRule || byAttrs
+			continue
+		}
+		apply, why = r.Apply, ruleWhy(i)
+		break
+	}
+	// An attribute rule could apply but the plan's values are missing:
+	// never decide more leniently than "manual".
+	if attrRule && !c.Detailed && applyRank[apply] < applyRank[ApplyManual] {
+		apply, why = ApplyManual, why+" (attribute rules can't be checked without the plan's values)"
+	}
+	return []part{{apply: apply, why: why}}
+}
+
+func matchAnyAttribute(patterns []string, path string) bool {
+	for _, p := range patterns {
+		if MatchAttribute(p, path) {
+			return true
+		}
+	}
+	return false
 }
 
 var applyRank = map[string]int{ApplyAuto: 0, ApplyManual: 1, ApplyReject: 2}
 
 // Decide applies the Application's rules to every planned change: the first
-// matching rule (or else syncPolicy.apply) decides each change, and the plan
-// gets the strictest decision.
+// matching rule (or else syncPolicy.apply) decides each change (each of its
+// attributes, see When.Attributes), and the plan gets the strictest
+// decision. The plan is applied whole: TowerCrane never splits it.
 func (a *Application) Decide(changes []PlannedChange) Decision {
-	rules := a.Spec.SyncPolicy.Rules
 	dec := Decision{Apply: ApplyAuto}
 	for _, c := range changes {
 		if c.Action == "" {
 			continue
 		}
-		apply, why := a.ApplyMode(), "syncPolicy.apply"
-		for i, r := range rules {
-			if r.When.Matches(c.Address, c.Action) {
-				apply, why = r.Apply, fmt.Sprintf("syncPolicy.rules[%d]", i)
-				break
+		for _, p := range a.decideChange(c) {
+			what := c.Action
+			if len(p.attrs) > 0 {
+				what += ": " + strings.Join(p.attrs, ", ")
+			}
+			reason := fmt.Sprintf("%s (%s): %s by %s", c.Address, what, p.apply, p.why)
+			if p.apply == ApplyAuto {
+				dec.Auto = append(dec.Auto, reason)
+			}
+			switch {
+			case applyRank[p.apply] > applyRank[dec.Apply]:
+				dec.Apply, dec.Reasons = p.apply, []string{reason}
+			case applyRank[p.apply] == applyRank[dec.Apply] && p.apply != ApplyAuto:
+				dec.Reasons = append(dec.Reasons, reason)
 			}
 		}
-		reason := fmt.Sprintf("%s (%s): %s by %s", c.Address, c.Action, apply, why)
-		switch {
-		case applyRank[apply] > applyRank[dec.Apply]:
-			dec.Apply, dec.Reasons = apply, []string{reason}
-		case applyRank[apply] == applyRank[dec.Apply] && apply != ApplyAuto:
-			dec.Reasons = append(dec.Reasons, reason)
-		}
+	}
+	if dec.Apply == ApplyAuto {
+		dec.Auto = nil
 	}
 	return dec
 }
@@ -834,6 +936,18 @@ func (a *Application) validate() error {
 		for _, res := range r.When.Resources {
 			if !blockPatRe.MatchString(res) {
 				return fmt.Errorf("spec.syncPolicy.rules[%d].when.resources: invalid pattern %q", i, res)
+			}
+		}
+		for _, at := range r.When.Attributes {
+			if !blockPatRe.MatchString(at) {
+				return fmt.Errorf("spec.syncPolicy.rules[%d].when.attributes: invalid pattern %q", i, at)
+			}
+		}
+		if len(r.When.Attributes) > 0 {
+			for _, act := range r.When.Actions {
+				if act != ActionUpdate && act != ActionReplace {
+					return fmt.Errorf("spec.syncPolicy.rules[%d].when: attributes only apply to update and replace, not %q", i, act)
+				}
 			}
 		}
 	}
