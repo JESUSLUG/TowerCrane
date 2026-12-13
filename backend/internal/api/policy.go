@@ -198,8 +198,11 @@ func reviewPlan(executor *iac.Executor, planFile string, dec *appDecision) (*pla
 			continue
 		}
 		action := tfmap.PlanActionFromTofu(c.Actions)
-		gate = append(gate, tfmap.PlanChange{Address: c.Address, Action: action})
-		rules = append(rules, manifest.PlannedChange{Address: c.Address, Action: action})
+		g := tfmap.PlanChange{Address: c.Address, Action: action, Detailed: true,
+			Before: c.Before, After: c.After, AfterUnknown: c.AfterUnknown, ConfigKeys: c.ConfigKeys}
+		gate = append(gate, g)
+		rules = append(rules, manifest.PlannedChange{Address: c.Address, Action: action,
+			Detailed: true, Attributes: tfmap.PlanAttributes(g)})
 	}
 	return &planReview{
 		Violations: tfmap.PlanGate(dec.planApp(), dec.Files, gate),
@@ -223,6 +226,16 @@ func (r *planReview) blockedReason() string {
 		return describeReasons("Rejected by the Application's syncPolicy rules:", r.Decision.Reasons)
 	}
 	return ""
+}
+
+// describeWaiting explains a plan waiting for a "yes": what needs it, and
+// what would have been applied on its own (the plan is applied whole).
+func describeWaiting(title string, d manifest.Decision) string {
+	msg := describeReasons(title, d.Reasons)
+	if len(d.Auto) > 0 {
+		msg += "\n" + describeReasons("Would apply on its own, but the plan is applied whole (split the change to apply it separately):", d.Auto)
+	}
+	return msg
 }
 
 func describeReasons(title string, reasons []string) string {

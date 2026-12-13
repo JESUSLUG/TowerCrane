@@ -534,9 +534,9 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		case dec.Onboarding:
 			plan.PolicyNote = "First apply of this Application: waiting for an approver's yes"
 		case review.Decision.Apply == manifest.ApplyManual && plan.Prune:
-			plan.PolicyNote = describeReasons("Its code was deleted: destroying it waits for an approver's yes:", review.Decision.Reasons)
+			plan.PolicyNote = describeWaiting("Its code was deleted: destroying it waits for an approver's yes:", review.Decision)
 		case review.Decision.Apply == manifest.ApplyManual:
-			plan.PolicyNote = describeReasons("Waiting for an approver's yes:", review.Decision.Reasons)
+			plan.PolicyNote = describeWaiting("Waiting for an approver's yes:", review.Decision)
 		default:
 			plan.PolicyNote = "Waiting for an approver's yes"
 		}

@@ -76,6 +76,38 @@ Each rule allows:
   `blocks: ["*"]`.
 - **`dependents: true`:** whatever uses the allowed blocks may also change in the plan,
   directly or through locals, variables, outputs and module calls.
+- **`attributes` / `exclude` (optional):** which attributes of the resources the rule allows (its
+  blocks and, with `dependents`, what they reach) may change. Without them, any attribute may change.
+
+### Attribute scope: `attributes` and `exclude`
+
+A rule can allow a resource but only some of its attributes:
+
+```yaml
+editScope:
+  rules:
+    - files: ["us-east-1/web/terragrunt.hcl"]
+      blocks: ["inputs.environment"]
+      dependents: true
+      attributes: ["user_data"]        # the instance may change, but only its user_data
+    - files: ["modules/web/main.tf"]
+      blocks: ["resource.aws_instance.web"]
+      exclude: ["ami"]                 # anything of the instance except its AMI
+```
+
+- Paths are dot-separated, without list indexes: `instance_type`, `tags.Owner`, `ingress.from_port`. A
+  pattern also allows everything below it (`tags` allows `tags.Owner`), and `*` is a wildcard.
+- **It is checked on the real plan**, attribute by attribute (`before` against `after` in
+  `tofu show -json`). A value usually arrives through a variable or an input, so the attribute's own line
+  doesn't change. Only the attributes the code sets count. What the provider computes (`id`, `arn`,
+  `public_ip`, unknown after a replace) follows from them. A value only known after apply counts as
+  changed.
+- **The diff check** sees the attributes written in the block itself. It refuses the ones its rules don't
+  allow, and needs an attribute allowed whole to remove it, because the plan only knows the new code.
+- A rule that limits attributes allows **updates and replaces** of its resources, not creating or
+  deleting them. Whether a replace may be applied is still up to `syncPolicy` (see below).
+- When several rules cover a resource, one of them must allow the whole change. A rule without
+  `attributes` allows any attribute.
 
 TowerCrane checks every change twice, and both checks must pass:
 
@@ -114,6 +146,21 @@ To allow it, merge in test-us-east-1/web.yaml (add the blocks to an existing rul
 
 ## How a plan is applied: `syncPolicy`
 
+`editScope` answers **what** may change (files, blocks, attributes: allowed or blocked). `syncPolicy`
+answers **how a change is applied, given its impact**: which actions (`create`, `update`, `delete`,
+`replace`) on which resources apply on their own, wait for a "yes" or are rejected. Impact rules belong
+here, not in the editScope:
+
+```yaml
+syncPolicy:
+  apply: auto
+  rules:
+    - when: {actions: [replace], resources: ["aws_instance.*"]}
+      apply: manual        # a new instance (new IP) waits for a "yes"
+    - when: {actions: [delete], resources: ["aws_db_instance.*", "aws_s3_bucket.*"]}
+      apply: reject        # never
+```
+
 After the plan, every planned change is matched against `syncPolicy.rules`. The first matching rule
 decides `auto`, `manual` or `reject`. A change no rule matches gets `syncPolicy.apply`, which is
 `manual` when omitted. Deletes and replaces are not special: what is merged is applied, so a
@@ -133,6 +180,54 @@ deletes or replaces. The plan as a whole gets the strictest decision:
 The **first apply** of an Application ("onboarding") has nothing to compare against. The edit
 scope is skipped, the plan guard still applies, and it always waits for an approver's "yes",
 even with `apply: auto`.
+
+### Attribute rules: `when.attributes`
+
+A rule can also say **which attributes** of an update it covers, so parts of the same resource are applied
+differently. Example: an App Runner service where environment variables apply on their own, but secrets,
+cpu and memory wait for a "yes", and replacing or deleting the service never happens:
+
+```yaml
+syncPolicy:
+  apply: manual            # whatever no rule covers
+  rules:
+    - when:
+        actions: [update]
+        resources: ["aws_apprunner_service.this"]
+        attributes: ["*.runtime_environment_variables"]
+      apply: auto
+    - when:
+        actions: [update]
+        resources: ["aws_apprunner_service.this"]
+        attributes: ["*.runtime_environment_secrets"]
+      apply: manual
+    - when:
+        actions: [update]
+        resources: ["aws_apprunner_service.this"]
+        attributes: ["instance_configuration.cpu", "instance_configuration.memory"]
+      apply: manual
+    - when: {resources: ["aws_iam_role_policy.read_secrets"]}
+      apply: manual
+    - when: {actions: [delete, replace], resources: ["aws_apprunner_service.this"]}
+      apply: reject
+```
+
+- Attribute paths come from the plan (`tofu show -json`), dot-separated without list indexes
+  (`source_configuration.image_repository.image_configuration.runtime_environment_variables.GREETING`).
+  A pattern covers its whole subtree, and `*` matches any part of the path. Only attributes you set in the
+  code count; computed ones (`id`, `arn`, …) are ignored, and a value known only after apply counts as changed.
+- Each changed attribute takes the **first** rule that matches its action, resource and attribute. A rule
+  without `attributes` covers every attribute; a rule with `attributes` covers only those. An attribute no
+  rule covers gets `syncPolicy.apply`. Rules can be stricter or more permissive than the global value.
+- The change, and the whole plan, get the **strictest** decision (`reject` > `manual` > `auto`).
+- `attributes` only work with `update` and `replace`; a create or delete has no "changed attributes", so
+  those rules are skipped and the change is decided as a whole. If the plan has no attribute values,
+  a change an attribute rule could apply to is never decided more leniently than `manual`.
+
+**The plan is never split.** If a PR changes the environment variables (auto) and adds a secret (manual),
+the whole plan waits for a "yes": one resource is one API call, and what is approved must be exactly what is
+applied. The waiting message lists what needs the "yes" and, separately, what would have applied on its own,
+so you can split it into two PRs if you prefer.
 
 ### Removing things: code vs. manifests
 

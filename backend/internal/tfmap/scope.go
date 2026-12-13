@@ -23,6 +23,9 @@ const (
 	ViolationWholeFile ViolationKind = "whole-file-not-in-scope"
 	// The plan changes a resource the edit scope doesn't cover.
 	ViolationPlanOutOfScope ViolationKind = "plan-out-of-scope"
+	// The change is in an allowed block or resource, but touches attributes
+	// its rules don't allow (attributes/exclude).
+	ViolationAttributeNotInScope ViolationKind = "attribute-not-in-scope"
 )
 
 type Violation struct {
@@ -35,6 +38,8 @@ type Violation struct {
 	// Blocks: for a file no rule covers, the blocks it changed (what a new
 	// rule would have to allow).
 	Blocks []string `json:"blocks,omitempty"`
+	// Attributes: for an attribute violation, the attributes refused.
+	Attributes []string `json:"attributes,omitempty"`
 }
 
 func (v Violation) String() string {
@@ -148,21 +153,59 @@ func DiffGate(app *manifest.Application, oldFiles, newFiles map[string]string, c
 		}
 
 		for _, id := range blocks {
-			allowed := false
+			var matching []manifest.EditRule
 			for _, r := range rules {
-				for _, b := range r.Blocks {
-					if manifest.MatchBlock(b, id) {
-						allowed = true
-					}
+				if matchesAny(r.Blocks, id, manifest.MatchBlock) {
+					matching = append(matching, r)
 				}
 			}
-			if !allowed {
+			if len(matching) == 0 {
 				out = append(out, Violation{Kind: ViolationBlockNotInScope, File: p, Block: id,
 					Message: "changed, but the editScope rules for this file only allow " + strings.Join(allowedPatterns(rules), ", ")})
+				continue
+			}
+			if v, bad := diffAttributes(p, id, oldFiles[p], newFiles[p], matching); bad {
+				out = append(out, v)
 			}
 		}
 	}
 	return out
+}
+
+// diffAttributes checks the attributes changed inside an allowed block
+// against the matching rules' attribute limits (see attributes.go).
+func diffAttributes(file, id, oldContent, newContent string, matching []manifest.EditRule) (Violation, bool) {
+	for _, r := range matching {
+		if !limitsAttributes(r) {
+			return Violation{}, false
+		}
+	}
+	changed, removed, ok := blockAttributeChanges(file, oldContent, newContent, id)
+	if !ok {
+		return Violation{}, false // nothing to compare in the file: the plan check decides
+	}
+	var refused []string
+	for _, root := range changed {
+		allowed := false
+		for _, r := range matching {
+			if rootAllowed(r, root, removed[root]) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			refused = append(refused, root)
+		}
+	}
+	if len(refused) == 0 {
+		return Violation{}, false
+	}
+	limits := make([]string, len(matching))
+	for i, r := range matching {
+		limits[i] = describeAttrRule(r)
+	}
+	return Violation{Kind: ViolationAttributeNotInScope, File: file, Block: id, Attributes: refused,
+		Message: fmt.Sprintf("changes %s, but the editScope only allows %s in it", strings.Join(refused, ", "), strings.Join(limits, "; "))}, true
 }
 
 // AllowedAddresses is the set of plan addresses an Application may change.
@@ -221,11 +264,14 @@ func Allowed(app *manifest.Application, files map[string]string) AllowedAddresse
 	if app.Spec.EditScope.All {
 		return AllowedAddresses{all: true}
 	}
-	m := buildModel(files, app.Spec.Source.Path)
+	return allowedFrom(buildModel(files, app.Spec.Source.Path), app.Spec.EditScope.Rules)
+}
 
+// allowedFrom is Allowed for some rules of the Application.
+func allowedFrom(m *moduleModel, rules []manifest.EditRule) AllowedAddresses {
 	allowed := map[symKey]bool{}
 	var queue []symKey
-	for _, r := range app.Spec.EditScope.Rules {
+	for _, r := range rules {
 		for key, info := range m.symbols {
 			if !matchesAny(r.Files, info.file, manifest.MatchGlob) || !matchesAny(r.Blocks, key.id, manifest.MatchBlock) {
 				continue
@@ -326,6 +372,11 @@ type PlanChange struct {
 	Address string
 	// Action is create, update, delete or replace ("" for no-op/read).
 	Action string
+	// Detailed: Before/After/AfterUnknown/ConfigKeys were read from the
+	// plan (needed by rules that limit attributes).
+	Detailed                    bool
+	Before, After, AfterUnknown any
+	ConfigKeys                  []string
 }
 
 // PlanActionFromTofu maps tofu's actions list to a single action.
@@ -351,20 +402,95 @@ func PlanActionFromTofu(actions []string) string {
 // every changed resource must be covered. (How the plan is applied is
 // decided separately by the syncPolicy rules, see manifest.Decide.)
 func PlanGate(app *manifest.Application, files map[string]string, changes []PlanChange) []Violation {
-	allowed := Allowed(app, files)
+	rules := app.Spec.EditScope.Rules
+	attrLimited := false
+	for _, r := range rules {
+		attrLimited = attrLimited || limitsAttributes(r)
+	}
+	if app.Spec.EditScope.All || !attrLimited {
+		return planGateByAddress(app, files, changes, Allowed(app, files))
+	}
+
+	// Some rule limits attributes: each change must be allowed by one rule
+	// as a whole (its address, and its attributes if that rule limits them).
+	m := buildModel(files, app.Spec.Source.Path)
+	perRule := make([]AllowedAddresses, len(rules))
+	for i := range rules {
+		perRule[i] = allowedFrom(m, rules[i:i+1])
+	}
+	var out []Violation
+	for _, c := range changes {
+		if c.Action == "" {
+			continue
+		}
+		ok, covered := false, false
+		var refused, limits []string
+		for i, r := range rules {
+			if !perRule[i].Matches(c.Address) {
+				continue
+			}
+			covered = true
+			if !limitsAttributes(r) {
+				ok = true
+				break
+			}
+			allowed, bad := planChangeAllowedBy(r, c)
+			if allowed {
+				ok = true
+				break
+			}
+			refused = append(refused, bad...)
+			limits = append(limits, describeAttrRule(r))
+		}
+		switch {
+		case ok:
+		case !covered:
+			out = append(out, planOutOfScope(app, files, c))
+		default:
+			v := Violation{Kind: ViolationAttributeNotInScope, Address: c.Address, Action: c.Action, Attributes: dedupe(sortedCopy(refused))}
+			switch {
+			case c.Action != manifest.ActionUpdate && c.Action != manifest.ActionReplace:
+				v.Message = fmt.Sprintf("the plan would %s it, but the editScope only allows changing %s of it", c.Action, strings.Join(limits, "; "))
+			case !c.Detailed:
+				v.Message = "its rule limits attributes, but TowerCrane couldn't read the plan's attribute values"
+			default:
+				v.Message = fmt.Sprintf("the plan would %s it, changing %s, but the editScope only allows %s for it",
+					c.Action, strings.Join(v.Attributes, ", "), strings.Join(limits, "; "))
+			}
+			if file, block, found := locateResource(app, files, c.Address); found {
+				v.File, v.Block = file, block
+			}
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func sortedCopy(s []string) []string {
+	out := append([]string{}, s...)
+	sort.Strings(out)
+	return out
+}
+
+func planOutOfScope(app *manifest.Application, files map[string]string, c PlanChange) Violation {
+	v := Violation{Kind: ViolationPlanOutOfScope, Address: c.Address, Action: c.Action,
+		Message: "the plan would " + c.Action + " it, but no allowed block reaches it"}
+	if file, block, ok := locateResource(app, files, c.Address); ok {
+		v.File, v.Block = file, block
+		v.Message += " (it is " + block + " in " + file + ")"
+	}
+	return v
+}
+
+// planGateByAddress is PlanGate when no rule limits attributes.
+func planGateByAddress(app *manifest.Application, files map[string]string, changes []PlanChange, allowed AllowedAddresses) []Violation {
 	var out []Violation
 	for _, c := range changes {
 		if c.Action == "" {
 			continue
 		}
 		if !allowed.Matches(c.Address) {
-			v := Violation{Kind: ViolationPlanOutOfScope, Address: c.Address, Action: c.Action,
-				Message: "the plan would " + c.Action + " it, but no allowed block reaches it"}
-			if file, block, ok := locateResource(app, files, c.Address); ok {
-				v.File, v.Block = file, block
-				v.Message += " (it is " + block + " in " + file + ")"
-			}
-			out = append(out, v)
+			out = append(out, planOutOfScope(app, files, c))
 		}
 	}
 	return out
@@ -429,8 +555,11 @@ func Suggest(app *manifest.Application, vs []Violation) string {
 		byFile[file] = append(byFile[file], block)
 	}
 	planned := false
+	var attrs []Violation
 	for _, v := range vs {
 		switch v.Kind {
+		case ViolationAttributeNotInScope:
+			attrs = append(attrs, v)
 		case ViolationFileNotInScope:
 			if len(v.Blocks) == 0 {
 				add(v.File, "*")
@@ -447,10 +576,14 @@ func Suggest(app *manifest.Application, vs []Violation) string {
 			add(v.File, v.Block)
 		}
 	}
-	if len(order) == 0 {
+	if len(order) == 0 && len(attrs) == 0 {
 		return ""
 	}
 	var b strings.Builder
+	if len(order) == 0 {
+		writeAttrSuggestions(&b, app, attrs)
+		return strings.TrimRight(b.String(), "\n")
+	}
 	if !app.Spec.EditScope.All && len(app.Spec.EditScope.Rules) == 0 {
 		b.WriteString("This Application has no editScope, so nothing may change (deny by default); a sandbox can use editScope: {all: true}.\n")
 	}
@@ -464,9 +597,30 @@ func Suggest(app *manifest.Application, vs []Violation) string {
 		fmt.Fprintf(&b, "      - files: [%q]\n        blocks: [%s]\n", f, strings.Join(quoted, ", "))
 	}
 	if planned {
-		b.WriteString("If these plan changes come from a block you already allow (a variable, an input, a local), add dependents: true to that rule instead.")
+		b.WriteString("If these plan changes come from a block you already allow (a variable, an input, a local), add dependents: true to that rule instead.\n")
 	}
+	writeAttrSuggestions(&b, app, attrs)
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// writeAttrSuggestions explains how to allow refused attributes.
+func writeAttrSuggestions(b *strings.Builder, app *manifest.Application, vs []Violation) {
+	for _, v := range vs {
+		where := v.Address
+		if where == "" {
+			where = v.File + " " + v.Block
+		}
+		if len(v.Attributes) == 0 {
+			fmt.Fprintf(b, "%s: its rule only allows changing some attributes; creating or deleting it needs a rule for the whole block in %s.\n", where, app.File)
+			continue
+		}
+		quoted := make([]string, len(v.Attributes))
+		for i, a := range v.Attributes {
+			quoted[i] = fmt.Sprintf("%q", a)
+		}
+		fmt.Fprintf(b, "To allow %s on %s, add them to the attributes of its rule in %s (or remove them from exclude):\n        attributes: [..., %s]\n",
+			strings.Join(v.Attributes, ", "), where, app.File, strings.Join(quoted, ", "))
+	}
 }
 
 // NodeEditable reports whether an Application's rules allow changing a
