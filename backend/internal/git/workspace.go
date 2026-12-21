@@ -12,7 +12,7 @@ import (
 	"sync"
 )
 
-// WorkspaceRoot is where repositories are cloned so `tofu`/`terraform` can be
+// WorkspaceRoot is where repositories are cloned so `tofu` can be
 // run against a real filesystem path. It can be overridden with the
 // WORKSPACE_DIR environment variable (useful for tests or custom volumes).
 func WorkspaceRoot() string {

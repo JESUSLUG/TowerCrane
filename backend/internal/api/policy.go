@@ -30,7 +30,7 @@ import (
 // repoFileSuffixes are the files TowerCrane reads from a commit.
 var repoFileSuffixes = []string{".tf", ".hcl", ".yaml", ".yml"}
 
-// readRepoFiles reads the Terraform files and YAML files (manifests, wherever
+// readRepoFiles reads the OpenTofu files and YAML files (manifests, wherever
 // the project keeps them) of a commit. Which YAML is a manifest is decided by
 // the project's layout (manifest.LoadIn).
 func readRepoFiles(dir, ref string) (map[string]string, error) {

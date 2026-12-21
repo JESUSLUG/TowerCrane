@@ -15,8 +15,8 @@ React single-page app. Plans and applies run either as child processes of the se
   │  affected apps ──► rollout engine ──► operations ────────┼──►  (App API, git clone)
   │                          ▲               │               │
   │  Job scheduler ──────────┘               ▼               │
-  │                               policy checks + runner ────┼──►  tofu / terraform /
-  │                                                          │     terragrunt
+  │                               policy checks + runner ────┼──►  tofu / terragrunt
+  │                                                          │
   └───────────────────────────┬──────────────────────────────┘
                               ▼
                           PostgreSQL
@@ -55,7 +55,7 @@ same operations; the merged Job is the authorization, so its runs need no "yes".
 | `api` | HTTP handlers, poller, rollout engine, policy, Jobs, PR checks |
 | `manifest` | Parsing and validating Project, Application, Group and Job manifests |
 | `tfmap` | HCL parsing: resource map, edit scope and plan address matching |
-| `iac` | Runs `tofu` / `terraform` / `terragrunt`; `local` and `docker` runners |
+| `iac` | Runs `tofu` / `terragrunt`; `local` and `docker` runners |
 | `git` | Clones and updates workspaces, diffs between commits |
 | `githubapp` | GitHub App authentication and installation tokens |
 | `auth` | Email/password and GitHub sign-in, JWT sessions, roles |
@@ -99,5 +99,5 @@ For the MVP, TowerCrane polls GitHub for new default-branch commits every `TOWER
 
 ## Stack
 
-Go 1.26, Gin, PostgreSQL 16, go-github, HashiCorp HCL; React 18, TypeScript, Vite, Tailwind CSS, Zustand,
+Go 1.26, Gin, PostgreSQL 16, go-github, HCL; React 18, TypeScript, Vite, Tailwind CSS, Zustand,
 React Router. End-to-end tests use Playwright (`frontend/e2e`).

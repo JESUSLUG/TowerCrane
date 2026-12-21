@@ -22,7 +22,7 @@ import (
 //     Removing it means "stop managing it": the Application is ORPHANED.
 //     Its resources stay in the cloud and the project's alerts say so
 //     (like Argo CD without the resources finalizer, Crossplane's
-//     deletionPolicy: Orphan or Terraform's removed { destroy = false }).
+//     deletionPolicy: Orphan or OpenTofu's removed { destroy = false }).
 //
 //   - The code says "this infrastructure must exist". Removing resources from
 //     it plans their deletes, and the Application's syncPolicy decides as for

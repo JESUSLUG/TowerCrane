@@ -1,7 +1,7 @@
 // Package manifest reads TowerCrane manifests: declarative YAML files that
 // live in the project's manifests folder (`.towercrane/` by default) and
 // declare what TowerCrane manages and how, without touching the
-// Terraform/OpenTofu code.
+// OpenTofu code.
 //
 //	apiVersion: towercrane.io/v1alpha1
 //	kind: Application
@@ -137,6 +137,9 @@ type Application struct {
 	// State is where the instance keeps its state: spec.state, or its
 	// group's. Nil: wherever the code says (see State).
 	State *State `yaml:"-" json:"state,omitempty"`
+	// ProjectFile is the Project manifest, when the engine comes from it
+	// ("" when the Application sets its own, or there is no Project).
+	ProjectFile string `yaml:"-" json:"projectFile,omitempty"`
 	// Promotion lists the instances of earlier groups (Group spec.after)
 	// that must succeed first.
 	Promotion []string `yaml:"-" json:"promotion,omitempty"`
@@ -211,11 +214,12 @@ type Source struct {
 	// the repository of the manifests. It must be a source repository of
 	// the project in TowerCrane.
 	Repo string `yaml:"repo" json:"repo,omitempty"`
-	// Path is the directory TowerCrane runs in: a Terraform/OpenTofu root
+	// Path is the directory TowerCrane runs in: an OpenTofu root
 	// module, or a Terragrunt unit (a directory with terragrunt.hcl).
 	Path string `yaml:"path" json:"path"`
-	// Engine is "opentofu" (default) or "terraform". With Terragrunt it is
-	// the engine Terragrunt drives.
+	// Engine defaults to the project's (spec.engine in project.yaml), and
+	// that to "opentofu"; Load fills it in. With Terragrunt it is the engine
+	// Terragrunt drives.
 	Engine string `yaml:"engine" json:"engine,omitempty"`
 }
 
@@ -915,10 +919,8 @@ func (a *Application) validate() error {
 			}
 		}
 	}
-	switch a.Spec.Source.Engine {
-	case "", EngineOpenTofu, EngineTerraform:
-	default:
-		return fmt.Errorf(`spec.source.engine must be "opentofu" or "terraform"`)
+	if err := checkEngine(a.Spec.Source.Engine); err != nil {
+		return fmt.Errorf("spec.source.engine: %w", err)
 	}
 	for i, r := range a.Spec.SyncPolicy.Rules {
 		switch r.Apply {
@@ -1085,6 +1087,10 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 	seenGroups := map[string]string{}
 	seenDiagrams := map[string]string{}
 	seenJobs := map[string]string{}
+	project := projectEngine(files, paths)
+	if project.err != nil {
+		res.Errors = append(res.Errors, project.err)
+	}
 	for _, p := range paths {
 		if kindOf([]byte(files[p])) == KindProject {
 			continue // the project itself (FindProject), not one of its manifests
@@ -1136,6 +1142,10 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 		}
 		app, err := Parse(p, []byte(files[p]))
 		if err != nil {
+			res.Errors = append(res.Errors, err)
+			continue
+		}
+		if err := project.applyTo(app); err != nil {
 			res.Errors = append(res.Errors, err)
 			continue
 		}

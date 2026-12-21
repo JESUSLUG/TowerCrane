@@ -23,7 +23,7 @@ type CodeBackend struct {
 	Empty bool
 }
 
-// isOverrideFile reports Terraform's override files (override.tf,
+// isOverrideFile reports OpenTofu's override files (override.tf,
 // *_override.tf): what they declare replaces the module's own.
 func isOverrideFile(p string) bool {
 	base := strings.TrimSuffix(path.Base(p), ".tf")
@@ -44,7 +44,7 @@ func FindBackend(files map[string]string, dir string) (CodeBackend, error) {
 		}
 	}
 	// Regular files first, then override files (in name order, as
-	// Terraform applies them).
+	// OpenTofu applies them).
 	sort.Slice(names, func(i, j int) bool {
 		if oi, oj := isOverrideFile(names[i]), isOverrideFile(names[j]); oi != oj {
 			return !oi

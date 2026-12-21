@@ -25,6 +25,7 @@ import { InstanceName, appNames } from '../components/InstanceName'
 import { useAuth } from '../hooks/useAuth'
 import { atLeast } from '../lib/roles'
 import { syncStatus } from '../lib/status'
+import { engineLabel } from '../lib/engine'
 
 /** A project's home: its groups (and Applications without group), plus their rollout. */
 export function ApplicationsPage() {
@@ -73,6 +74,7 @@ export function ApplicationsPage() {
                   <code className="font-mono">{project.source_repositories.map((r) => r.full_name).join(', ')}</code>
                 </>
               )}
+              {' '}· engine: {engineLabel(project.engine)}
             </>
           )
         }

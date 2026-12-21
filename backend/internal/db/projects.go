@@ -31,6 +31,9 @@ type Project struct {
 	RequestedCloudAccounts []string `json:"requested_cloud_accounts"`
 	// MissingSources: repositories the manifest lists that aren't connected.
 	MissingSources []string `json:"missing_sources"`
+	// Engine runs the Applications that don't set their own: spec.engine of
+	// the Project manifest, or opentofu.
+	Engine    string             `json:"engine"`
 	CreatedAt time.Time          `json:"created_at"`
 	Config    *models.Repository `json:"config_repository"`
 	// Sources are the repositories its Applications may take code from
@@ -69,7 +72,8 @@ func (s *ProjectStore) CreateTables() error {
 	ALTER TABLE projects ADD COLUMN IF NOT EXISTS manifests_dir VARCHAR(255) NOT NULL DEFAULT '.towercrane';
 	ALTER TABLE projects ADD COLUMN IF NOT EXISTS manifest_file TEXT;
 	ALTER TABLE projects ADD COLUMN IF NOT EXISTS requested_accounts TEXT NOT NULL DEFAULT '[]';
-	ALTER TABLE projects ADD COLUMN IF NOT EXISTS missing_sources TEXT NOT NULL DEFAULT '[]';`); err != nil {
+	ALTER TABLE projects ADD COLUMN IF NOT EXISTS missing_sources TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE projects ADD COLUMN IF NOT EXISTS engine VARCHAR(32) NOT NULL DEFAULT '';`); err != nil {
 		return err
 	}
 	if !existed {
@@ -126,7 +130,7 @@ func (s *ProjectStore) Delete(id string) error {
 // Get returns a project with its repositories.
 func (s *ProjectStore) Get(id string) (*Project, error) {
 	p := &Project{}
-	if err := scanProject(s.db.QueryRow(`SELECT repository_id, name, created_at, manifests_dir, COALESCE(manifest_file, ''), requested_accounts, missing_sources FROM projects WHERE repository_id = $1`, id), p); err != nil {
+	if err := scanProject(s.db.QueryRow(`SELECT repository_id, name, created_at, manifests_dir, COALESCE(manifest_file, ''), requested_accounts, missing_sources, engine FROM projects WHERE repository_id = $1`, id), p); err != nil {
 		return nil, err
 	}
 	return p, s.fill(p)
@@ -134,7 +138,7 @@ func (s *ProjectStore) Get(id string) (*Project, error) {
 
 // List returns every project with its repositories.
 func (s *ProjectStore) List() ([]*Project, error) {
-	rows, err := s.db.Query(`SELECT repository_id, name, created_at, manifests_dir, COALESCE(manifest_file, ''), requested_accounts, missing_sources FROM projects ORDER BY name`)
+	rows, err := s.db.Query(`SELECT repository_id, name, created_at, manifests_dir, COALESCE(manifest_file, ''), requested_accounts, missing_sources, engine FROM projects ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -248,8 +252,11 @@ func (s *ProjectStore) IsProject(repoID string) (bool, error) {
 
 func scanProject(row interface{ Scan(...any) error }, p *Project) error {
 	var requested, missing string
-	if err := row.Scan(&p.ID, &p.Name, &p.CreatedAt, &p.ManifestsDir, &p.ManifestFile, &requested, &missing); err != nil {
+	if err := row.Scan(&p.ID, &p.Name, &p.CreatedAt, &p.ManifestsDir, &p.ManifestFile, &requested, &missing, &p.Engine); err != nil {
 		return err
+	}
+	if p.Engine == "" {
+		p.Engine = manifest.EngineOpenTofu
 	}
 	p.RequestedCloudAccounts, p.MissingSources = []string{}, []string{}
 	_ = json.Unmarshal([]byte(requested), &p.RequestedCloudAccounts)
@@ -266,6 +273,7 @@ type ProjectFromManifest struct {
 	SourceIDs              []string
 	MissingSources         []string
 	RequestedCloudAccounts []string
+	Engine                 string // "" when the manifest doesn't set it
 }
 
 // SyncFromManifest creates or updates the project of a configuration
@@ -273,18 +281,18 @@ type ProjectFromManifest struct {
 func (s *ProjectStore) SyncFromManifest(repoID string, m ProjectFromManifest) (bool, error) {
 	requested, _ := json.Marshal(nonNilStrings(m.RequestedCloudAccounts))
 	missing, _ := json.Marshal(nonNilStrings(m.MissingSources))
-	res, err := s.db.Exec(`INSERT INTO projects (repository_id, name, created_at, manifests_dir, manifest_file, requested_accounts, missing_sources)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	res, err := s.db.Exec(`INSERT INTO projects (repository_id, name, created_at, manifests_dir, manifest_file, requested_accounts, missing_sources, engine)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (repository_id) DO NOTHING`,
-		repoID, m.Name, time.Now().UTC(), m.Layout.Dir, m.ManifestFile, string(requested), string(missing))
+		repoID, m.Name, time.Now().UTC(), m.Layout.Dir, m.ManifestFile, string(requested), string(missing), m.Engine)
 	if err != nil {
 		return false, err
 	}
 	created, _ := res.RowsAffected()
 	if created == 0 {
 		if _, err := s.db.Exec(`UPDATE projects SET name = $2, manifests_dir = $3, manifest_file = $4,
-			requested_accounts = $5, missing_sources = $6 WHERE repository_id = $1`,
-			repoID, m.Name, m.Layout.Dir, m.ManifestFile, string(requested), string(missing)); err != nil {
+			requested_accounts = $5, missing_sources = $6, engine = $7 WHERE repository_id = $1`,
+			repoID, m.Name, m.Layout.Dir, m.ManifestFile, string(requested), string(missing), m.Engine); err != nil {
 			return false, err
 		}
 	}

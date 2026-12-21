@@ -4,7 +4,7 @@ TowerCrane decides what it manages, and how, from **manifests**: declarative
 YAML files (Applications, Groups, Jobs, Diagrams) in the project's **manifests folder**. By default
 that is `.towercrane/` at the root of the repository, next to the code; a repository that only
 holds configuration can keep them at its root instead (see [Manifests folder](#manifests-folder)).
-The Terraform/OpenTofu code itself carries no TowerCrane annotations. Paths below use the default
+The OpenTofu code itself carries no TowerCrane annotations. Paths below use the default
 `.towercrane/`.
 
 ## Application manifest
@@ -18,7 +18,7 @@ spec:
   groups: [sandbox, prod]           # where it is applied (Groups, below); or group: sandbox
   source:
     path: environments/dev          # a root module, or a Terragrunt unit (has terragrunt.hcl)
-    engine: opentofu                # opentofu (default) | terraform
+    engine: opentofu                # the default
   # Without groups, the cloud account is named here instead:
   # destination:
   #   cloudAccount: floci-dev
@@ -166,7 +166,7 @@ decides `auto`, `manual` or `reject`. A change no rule matches gets `syncPolicy.
 `manual` when omitted. Deletes and replaces are not special: what is merged is applied, so a
 resource removed from the code is destroyed as `syncPolicy.apply` says. An Application that must not lose
 something declares it beforehand with a rule (`actions: [delete]` or `[replace]`, optionally limited to
-some `resources`) and `manual` or `reject`; Terraform's `lifecycle { prevent_destroy = true }` still works
+some `resources`) and `manual` or `reject`; OpenTofu's `lifecycle { prevent_destroy = true }` still works
 too. Remember that a delete in a plan doesn't always mean you removed something: renaming a resource
 without a `moved` block, changing a `for_each` key or an argument that forces a new resource also plan
 deletes or replaces. The plan as a whole gets the strictest decision:
@@ -240,7 +240,7 @@ The two layers mean different things, so removing them does different things:
 | The manifest (or a group from `spec.groups`) | "stop managing it" | **Orphans** it: nothing is destroyed, its resources stay in the cloud and the project's alerts list it |
 
 Orphaning works like Argo CD without the resources finalizer, Crossplane's `deletionPolicy: Orphan` or
-Terraform's `removed { lifecycle { destroy = false } }`. Reorganizing manifests (renaming, moving to another
+OpenTofu's `removed { lifecycle { destroy = false } }`. Reorganizing manifests (renaming, moving to another
 group) never touches the cloud. To destroy an orphaned Application, restore its manifest and delete its
 code.
 
@@ -268,7 +268,7 @@ the Application starts over with a first apply.
 
 With code in another repository, merging there first can delete a unit while its manifest still points to
 it. Moving a unit to another directory without updating `source.path` reads as deleting it. Protect
-anything that matters with a `delete` rule (`manual` or `reject`), or with Terraform's
+anything that matters with a `delete` rule (`manual` or `reject`), or with OpenTofu's
 `lifecycle { prevent_destroy = true }`.
 
 ## Merging is the approval
@@ -330,6 +330,7 @@ spec:
     - acme/infra
     - acme/apps
   cloudAccounts: [aws-prod]         # usable once merged (must exist in TowerCrane)
+  engine: opentofu                  # optional: default engine of its Applications (see Engines)
 ```
 
 - **Connecting** a repository with a Project manifest creates the project; every new commit of it
@@ -474,7 +475,7 @@ Applications is applied: protect `.towercrane/groups/` like the rest of `.towerc
 
 ## State
 
-TowerCrane doesn't store Terraform/OpenTofu state. The **code declares the backend**, with its location
+TowerCrane doesn't store OpenTofu state. The **code declares the backend**, with its location
 left out, and the **manifest says where** the state of each instance goes:
 
 ```hcl
@@ -507,7 +508,7 @@ state:
   yet). Credentials are refused (`access_key`, `secret_key`, `token`...): the manifest is in git and
   every `init` is in the operation log; the cloud account provides them.
 - The backend block must be in a `.tf` file of the root module (an `override.tf` / `*_override.tf`
-  replaces it, as in Terraform). TowerCrane doesn't read `.tf.json` files.
+  replaces it, as in OpenTofu). TowerCrane doesn't read `.tf.json` files.
 - `{project}` is the project's name (the repository's name for a repository connected without a
   project). Renaming the project changes the default key, so TowerCrane sees the state as moved (see
   below).
@@ -563,7 +564,7 @@ shared or backed up, so use it only to try things out.
 > What follows describes how it worked.
 
 The first thing a group's page showed was its **diagram**, drawn from TowerCrane's own data (not by
-parsing the Terraform code): the group's Applications, their `dependsOn` as solid arrows (the real
+parsing the OpenTofu code): the group's Applications, their `dependsOn` as solid arrows (the real
 apply order) and, live, the latest rollout. A running Application shows a spinning clock, and one
 waiting for a "yes" shows a speech bubble. Clicking an Application opens its page.
 
@@ -644,10 +645,29 @@ Cross-repository `dependsOn` is planned (issue #1).
 
 ## Engines
 
-`spec.source.engine` selects **OpenTofu** (default) or **Terraform**. A `source.path` with a
-`terragrunt.hcl` runs through **Terragrunt** driving that engine. They run in a sandbox container per
-operation (the runner image has them) or, with the `local` runner, from the server's `PATH`; see
-[RUNNER.md](./RUNNER.md).
+TowerCrane works with different infrastructure as code engines: it is continuously tested with OpenTofu and
+compatible with others. It also supports Terragrunt.
+
+Applications run with **OpenTofu** by default. The engine can be set for a whole project and for one
+Application; the most specific wins:
+
+| Where | Field | Applies to |
+|---|---|---|
+| Application | `spec.source.engine` | That Application |
+| Project (`project.yaml`) | `spec.engine` | Its Applications that don't set their own |
+| Neither | | `opentofu` |
+
+- **Terragrunt isn't a value of these fields**: a `source.path` with a `terragrunt.hcl` runs through
+  **Terragrunt** driving that engine.
+- An invalid `spec.engine` never falls back to the default: the Applications that take their engine from it
+  are refused until it is fixed.
+- A commit that changes `project.yaml` plans the Applications that take their engine from it.
+
+They run in a sandbox container per operation or,
+with the `local` runner, from the server's `PATH`.
+
+The engine must be one this TowerCrane offers (`TOWERCRANE_ENGINES`, by default OpenTofu and Terragrunt); see
+[RUNNER.md](./RUNNER.md#engines-and-versions).
 
 ## Variables and secrets
 

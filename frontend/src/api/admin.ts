@@ -1,7 +1,6 @@
 import axios from 'axios'
 import type { Role, RoleSources } from '../lib/roles'
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1'
+import { API_URL } from './url'
 
 function authHeaders() {
   return { Authorization: `Bearer ${localStorage.getItem('auth_token')}` }
@@ -24,7 +23,6 @@ export interface RoleMapping {
   role: Role
   created_at: string
 }
-
 
 export function apiError(err: unknown, fallback: string): string {
   return (axios.isAxiosError(err) && err.response?.data?.error) || fallback
@@ -51,7 +49,6 @@ export const adminAPI = {
     await axios.delete(`${API_URL}/admin/role-mappings/${id}`, { headers: authHeaders() })
   },
 }
-
 
 export interface Invitation {
   id: string

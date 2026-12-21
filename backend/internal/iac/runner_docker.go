@@ -51,9 +51,11 @@ const (
 	labelRunner   = "towercrane.runner"
 	labelSession  = "towercrane.session"
 	labelInstance = "towercrane.instance"
-	workDir       = "/work"
-	repoDir       = workDir + "/repo"
-	planDir       = workDir + "/plan"
+	// labelEngines is on the runner image: the list it was built with.
+	labelEngines = "towercrane.engines"
+	workDir      = "/work"
+	repoDir      = workDir + "/repo"
+	planDir      = workDir + "/plan"
 	// homeDir is $HOME: engines and Terragrunt keep caches there (the aws
 	// provider alone is ~700 MB), so it lives on the work volume, not in
 	// the small /tmp.
@@ -62,7 +64,7 @@ const (
 
 // DockerConfig configures the docker runner (TOWERCRANE_RUNNER_* variables).
 type DockerConfig struct {
-	// Image has tofu, terragrunt (and terraform, if you need it) on PATH,
+	// Image has the engines of TOWERCRANE_ENGINES on PATH,
 	// a non-root user and a /work directory it owns (see runner.Dockerfile).
 	Image string
 	// Network the containers join. Create it apart from TowerCrane's own.
@@ -149,19 +151,47 @@ func parseUser(u string) (int, int, error) {
 
 func (r *DockerRunner) Name() string { return "docker" }
 
-// Check verifies Docker answers and the image and network exist. The
-// binaries are the image's business (see runner.Dockerfile).
-func (r *DockerRunner) Check(ctx context.Context, _ []string) error {
+// Check verifies Docker answers, the image and network exist, and the image
+// was built with these binaries (see runner.Dockerfile).
+func (r *DockerRunner) Check(ctx context.Context, binaries []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if _, err := r.cli.Ping(ctx); err != nil {
 		return fmt.Errorf("docker runner: Docker is not reachable (DOCKER_HOST): %w", err)
 	}
-	if _, err := r.cli.ImageInspect(ctx, r.cfg.Image); err != nil {
+	image, err := r.cli.ImageInspect(ctx, r.cfg.Image)
+	if err != nil {
 		return fmt.Errorf("docker runner: image %q not found; build it with: docker compose build runner (%w)", r.cfg.Image, err)
+	}
+	if image.Config != nil {
+		if err := checkImageEngines(r.cfg.Image, image.Config.Labels, binaries); err != nil {
+			return err
+		}
 	}
 	if _, err := r.cli.NetworkInspect(ctx, r.cfg.Network, network.InspectOptions{}); err != nil {
 		return fmt.Errorf("docker runner: network %q not found; create it with: docker network create %s (%w)", r.cfg.Network, r.cfg.Network, err)
+	}
+	return nil
+}
+
+// checkImageEngines compares the engines the image was built with (its label)
+// with the ones needed. A custom image without the label isn't judged.
+func checkImageEngines(image string, labels map[string]string, binaries []string) error {
+	list, ok := labels[labelEngines]
+	if !ok {
+		return nil
+	}
+	built, err := ParseEngines(list)
+	if err != nil {
+		return fmt.Errorf("docker runner: image %q: label %s: %w", image, labelEngines, err)
+	}
+	if e, missing := built.missing(binaries); missing {
+		if e.unlisted { // runner.Dockerfile doesn't install it: rebuilding wouldn't help
+			return fmt.Errorf("docker runner: image %q doesn't have %s (it has %s); set TOWERCRANE_RUNNER_IMAGE to an image of your own that does, labeled %s",
+				image, e.label, built, labelEngines)
+		}
+		return fmt.Errorf("docker runner: image %q was built without %s (it has %s); rebuild it with %q in %s: docker compose build runner",
+			image, e.label, built, e.name, EnginesEnv)
 	}
 	return nil
 }

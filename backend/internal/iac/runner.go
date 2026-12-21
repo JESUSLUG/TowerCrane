@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// A Runner is where TowerCrane runs the IaC engines (tofu, terraform,
+// A Runner is where TowerCrane runs the IaC engines (tofu,
 // terragrunt) on a repository's code.
 //
 //   - "local": a subprocess of the TowerCrane server, with a stripped
@@ -47,7 +47,7 @@ type SessionSpec struct {
 type Session interface {
 	// Root is where the repository is inside the session.
 	Root() string
-	// Binary resolves an engine name ("tofu", "terraform", "terragrunt")
+	// Binary resolves an engine name ("tofu", "terragrunt"...)
 	// to what the session runs.
 	Binary(name string) string
 	// Run runs one command. A non-zero exit is an *ExitError.
@@ -110,6 +110,9 @@ func exitCode(err error) (int, bool) {
 // secret: see cloud.BaseEnv); containers start from an empty one. instance
 // identifies this TowerCrane among others sharing a Docker host.
 func NewRunnerFromEnv(baseEnv func() []string, instance string) (Runner, error) {
+	if _, err := EnginesFromEnv(); err != nil {
+		return nil, err
+	}
 	switch kind := strings.ToLower(strings.TrimSpace(os.Getenv("TOWERCRANE_RUNNER"))); kind {
 	case "", "local":
 		return &LocalRunner{BaseEnv: baseEnv}, nil

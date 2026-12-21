@@ -22,6 +22,7 @@ import (
 //	    - acme/infra
 //	    - acme/apps
 //	  cloudAccounts: [aws-prod]    # usable once merged (they must exist in TowerCrane)
+//	  engine: opentofu             # default engine of its Applications
 //
 // Where the file lives is the project's manifests folder: project.yaml at
 // the root means the whole repository is configuration; in .towercrane/ it
@@ -46,6 +47,9 @@ type ProjectSpec struct {
 	// holds the credentials. Any other account is only reachable through an
 	// admin's emergency override.
 	CloudAccounts []string `yaml:"cloudAccounts" json:"cloudAccounts,omitempty"`
+	// Engine is the engine of the Applications that don't set their own
+	// (spec.source.engine). Empty: opentofu.
+	Engine string `yaml:"engine" json:"engine,omitempty"`
 }
 
 // Layout is the manifests folder the Project manifest defines: its own
@@ -78,6 +82,9 @@ func ParseProject(file string, content []byte) (*ProjectManifest, error) {
 		return nil, fmt.Errorf("%s: kind must be %q", file, KindProject)
 	case !nameRe.MatchString(p.Metadata.Name):
 		return nil, fmt.Errorf("%s: metadata.name must be lowercase letters, digits and dashes (max 63)", file)
+	}
+	if err := checkEngine(p.Spec.Engine); err != nil {
+		return nil, fmt.Errorf("%s: spec.engine: %w", file, err)
 	}
 	seen := map[string]bool{}
 	for i, r := range p.Spec.Sources {

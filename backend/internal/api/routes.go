@@ -205,7 +205,11 @@ func mustRunner(database *sql.DB) iac.Runner {
 			d.Cleanup(ctx)
 		}
 	}
-	log.Printf("runner: %s", r.Name())
+	engines, err := iac.EnginesFromEnv()
+	if err != nil {
+		log.Fatalf("runner: %v", err)
+	}
+	log.Printf("runner: %s (engines: %s)", r.Name(), engines)
 	return r
 }
 

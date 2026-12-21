@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// State says where an instance keeps its Terraform/OpenTofu state: a
+// State says where an instance keeps its OpenTofu state: a
 // backend the code declares (e.g. an empty `backend "s3" {}`) and the
 // values TowerCrane fills in at `init` (-backend-config). A Group sets it
 // for its instances; an Application's own spec.state wins over its group's.

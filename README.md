@@ -3,7 +3,7 @@
 
 TowerCrane is an early, open-source and self-hosted project that aims to bring a GitOps workflow to infrastructure as code.
 
-The idea is to keep your Terraform, OpenTofu or Terragrunt code as it is, and add a few YAML manifests that describe what TowerCrane should manage, where to apply it, in which order and when a person should say "yes". Those manifests can live next to the code (in `.towercrane/`) or in a configuration repository of their own. After a merge on the default branch, TowerCrane tries to plan only what the merge affects, checks the plan against that policy, and then applies it or waits for an approver.
+The idea is to keep your OpenTofu or Terragrunt code as it is, and add a few YAML manifests that describe what TowerCrane should manage, where to apply it, in which order and when a person should say "yes". Those manifests can live next to the code (in `.towercrane/`) or in a configuration repository of their own. After a merge on the default branch, TowerCrane tries to plan only what the merge affects, checks the plan against that policy, and then applies it or waits for an approver.
 
 It is a work in progress and still changing often, so expect rough edges.
 
@@ -58,19 +58,38 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 - **Isolated runs**: with `TOWERCRANE_RUNNER=docker`, every plan, apply and destroy runs in its own
   throwaway container (non-root, no capabilities, read-only root, resource limits, own network), removed when
   it ends. See [docs/RUNNER.md](./docs/RUNNER.md).
-- **Engines**: the goal is that you pick the engine: OpenTofu, Terraform, or Terragrunt on top of either
-  (`spec.source.engine`, and a `terragrunt.hcl` in the path). Today TowerCrane is developed and tested
-  continuously with **OpenTofu** and **[Floci](https://floci.io)**; Terraform and Terragrunt are wired in
-  but less exercised, and the docker runner image doesn't ship Terraform yet.
+- **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`). A project
+  sets its engine in `project.yaml` (`spec.engine`), and an Application can set its own (`spec.source.engine`).
+  A `terragrunt.hcl` in the path runs it through Terragrunt. See [Engines](#engines).
 - **Access**: email/password or GitHub sign-in; roles member, approver and admin; credentials encrypted at
   rest. Admin-only emergency mode is recorded as EMERGENCY.
 - **Web UI**: groups, Applications (logs, operations, manifest), resource map, team, integrations and a
   project alerts bell.
 
+## Engines
+
+TowerCrane is designed to work with different infrastructure as code engines. Today it is continuously tested
+with **[OpenTofu](https://opentofu.org)**, against **[Floci](https://floci.io)** (a local AWS emulator), and it is
+compatible with other engines. It also supports **[Terragrunt](https://terragrunt.gruntwork.io)**.
+
+Whoever installs TowerCrane chooses what it offers. These come with it:
+
+| Tool | In `TOWERCRANE_ENGINES` | By default | License |
+|---|---|---|---|
+| OpenTofu | `opentofu` | on | MPL 2.0 (open source) |
+| Terragrunt | `terragrunt` | on | MIT (open source) |
+
+```bash
+TOWERCRANE_ENGINES=opentofu,terragrunt   # the default
+TOWERCRANE_ENGINES=opentofu              # only OpenTofu
+```
+
+Details: [docs/RUNNER.md](./docs/RUNNER.md#engines-and-versions).
+
 ## Quick start (local)
 
-Requires Go 1.26+, Node.js 20+, Docker, and your engine's binary on the `PATH` (`tofu` by default;
-`terraform` or `terragrunt` if your Applications use them) for the default `local` runner.
+Requires Go 1.26+, Node.js 20+, Docker, and, for the default `local` runner, the binaries of the engines you
+use on the `PATH` (`tofu`, `terragrunt`).
 
 ```bash
 docker compose up -d postgres floci   # PostgreSQL + Floci (local AWS emulator on :4566)
@@ -121,3 +140,5 @@ Built with Go, Gin, PostgreSQL, React, TypeScript and Tailwind; developed and te
 ## License
 
 [MIT](./LICENSE)
+
+TowerCrane is an independent project, not affiliated with or endorsed by the projects it works with.

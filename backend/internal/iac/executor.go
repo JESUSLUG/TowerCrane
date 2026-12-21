@@ -19,7 +19,7 @@ type ExecutorConfig struct {
 	RepoPath    string // Path to cloned repository (on the server)
 	Environment string // dev, prod, etc
 	WorkingDir  string // Subdirectory within repo (e.g., "environments/dev")
-	// TargetAddresses restricts plan/apply/destroy to these Terraform resource
+	// TargetAddresses restricts plan/apply/destroy to these OpenTofu resource
 	// addresses via `-target`, when non-empty. General-purpose scoping
 	// primitive; not used by the policy, which checks the whole plan instead
 	// (see internal/tfmap.PlanGate).
@@ -32,7 +32,7 @@ type ExecutorConfig struct {
 	// TOWERCRANE_*. The server's own environment is never inherited (the
 	// runner adds only what it needs).
 	Env []string
-	// Engine is "opentofu" (default) or "terraform".
+	// Engine is "opentofu" (default) or another enabled one.
 	Engine string
 	// Terragrunt runs the engine through Terragrunt (the working directory
 	// is a Terragrunt unit).
@@ -99,14 +99,22 @@ func (e *Executor) engineName() string {
 	return "tofu"
 }
 
-// CheckBinaries reports a clear error when the runner can't run the
-// required binaries.
-func (e *Executor) CheckBinaries() error {
+// binaries are the ones the operation needs.
+func (e *Executor) binaries() []string {
 	bins := []string{e.engineName()}
 	if e.config.Terragrunt {
 		bins = append(bins, "terragrunt")
 	}
-	return e.config.Runner.Check(context.Background(), bins)
+	return bins
+}
+
+// CheckBinaries reports a clear error when this TowerCrane doesn't offer the
+// required engines, or the runner can't run them.
+func (e *Executor) CheckBinaries() error {
+	if err := checkEnabled(e.binaries()); err != nil {
+		return err
+	}
+	return e.config.Runner.Check(context.Background(), e.binaries())
 }
 
 // open starts the session on first use.
@@ -115,6 +123,9 @@ func (e *Executor) open() (Session, error) {
 	defer e.mu.Unlock()
 	if e.session != nil {
 		return e.session, nil
+	}
+	if err := checkEnabled(e.binaries()); err != nil {
+		return nil, err
 	}
 	s, err := e.config.Runner.Open(context.Background(), SessionSpec{RepoPath: e.config.RepoPath, ID: e.config.ID})
 	if err != nil {
@@ -211,7 +222,7 @@ func (e *Executor) syncState(s Session) error {
 	return nil
 }
 
-// RunTimeout is how long one tofu/terraform/terragrunt command may run:
+// RunTimeout is how long one tofu/terragrunt command may run:
 // TOWERCRANE_RUN_TIMEOUT (a Go duration such as 90m), 2 hours by default.
 func RunTimeout() time.Duration {
 	if d, err := time.ParseDuration(os.Getenv("TOWERCRANE_RUN_TIMEOUT")); err == nil && d > 0 {
@@ -365,12 +376,12 @@ func (e *Executor) Destroy() (*DestroyResult, error) {
 	return result, nil
 }
 
-// parseChanges extracts resource changes from terraform plan output
+// parseChanges extracts resource changes from the plan output
 func (e *Executor) parseChanges(output string) []string {
 	var changes []string
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
-		// Terraform plan output shows changes with # prefix
+		// OpenTofu plan output shows changes with # prefix
 		if strings.HasPrefix(line, "#") || strings.Contains(line, "will be") {
 			changes = append(changes, line)
 		}
