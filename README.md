@@ -58,9 +58,9 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 - **Isolated runs**: with `TOWERCRANE_RUNNER=docker`, every plan, apply and destroy runs in its own
   throwaway container (non-root, no capabilities, read-only root, resource limits, own network), removed when
   it ends. See [docs/RUNNER.md](./docs/RUNNER.md).
-- **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`), and each
-  Application picks one of them (`spec.source.engine`, and a `terragrunt.hcl` in the path for Terragrunt).
-  See [Engines](#engines).
+- **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`). A project
+  sets its engine in `project.yaml` (`spec.engine`), and an Application can set its own (`spec.source.engine`).
+  A `terragrunt.hcl` in the path runs it through Terragrunt. See [Engines](#engines).
 - **Access**: email/password or GitHub sign-in; roles member, approver and admin; credentials encrypted at
   rest. Admin-only emergency mode is recorded as EMERGENCY.
 - **Web UI**: groups, Applications (logs, operations, manifest), resource map, team, integrations and a
