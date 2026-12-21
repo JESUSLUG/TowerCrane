@@ -46,6 +46,10 @@ services:
     build:
       context: ./backend
       dockerfile: runner.Dockerfile
+      args:
+        # Which engines this TowerCrane offers: opentofu, terragrunt.
+        # Set it in a .env file next to this one, then rebuild.
+        ENGINES: ${TOWERCRANE_ENGINES:-opentofu,terragrunt}
     image: towercrane-runner:latest
     entrypoint: ["true"]
     network_mode: none
@@ -95,6 +99,8 @@ services:
       TOWERCRANE_RUNNER: docker
       DOCKER_HOST: tcp://docker-proxy:2375
       TOWERCRANE_RUNNER_IMAGE: towercrane-runner:latest
+      # The same list the runner image is built with.
+      TOWERCRANE_ENGINES: ${TOWERCRANE_ENGINES:-opentofu,terragrunt}
       TOWERCRANE_RUNNER_NETWORK: towercrane-runner
       # Limits of each sandbox (defaults shown).
       # TOWERCRANE_RUNNER_MEMORY: 2g

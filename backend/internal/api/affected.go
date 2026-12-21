@@ -12,7 +12,7 @@ import (
 // compared with where it last ended well (applied, no changes or
 // unchanged): the manifests' commit and its code's commit (the same
 // repository, or its spec.source.repo). It is planned when its manifest or
-// Group changed, when any of its code changed (directories, modules,
+// Group changed, or the Project manifest it takes its engine from, when any of its code changed (directories, modules,
 // Terragrunt includes such as root.hcl), when it never ended well, or when
 // an Application it depends on is planned (its inputs may change). The rest
 // is "unchanged".
@@ -93,6 +93,9 @@ func touchesSince(in appInputs, configRepo, configHead string, changes changesFu
 		}
 		if in.App.GroupFile != "" && p == in.App.GroupFile {
 			return "its group changed", nil
+		}
+		if in.App.ProjectFile != "" && p == in.App.ProjectFile {
+			return "the project's manifest changed (its engine comes from it)", nil
 		}
 	}
 

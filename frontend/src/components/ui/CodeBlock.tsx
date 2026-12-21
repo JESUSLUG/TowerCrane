@@ -3,7 +3,7 @@ import { cn } from '../../lib/utils'
 
 interface CodeBlockProps {
   content: string
-  /** Color + / - / ~ lines like a terraform/tofu plan. */
+  /** Color + / - / ~ lines like a tofu plan. */
   diff?: boolean
   className?: string
   onScroll?: UIEventHandler<HTMLPreElement>
@@ -40,7 +40,7 @@ export const CodeBlock = forwardRef<HTMLPreElement, CodeBlockProps>(({ content, 
 ))
 CodeBlock.displayName = 'CodeBlock'
 
-/** Reads "Plan: 3 to add, 1 to change, 0 to destroy." from tofu/terraform output. */
+/** Reads "Plan: 3 to add, 1 to change, 0 to destroy." from tofu output. */
 export function parsePlanSummary(plan?: string): { add: number; change: number; destroy: number } | null {
   const m = plan?.match(/Plan:\s*(\d+) to add,\s*(\d+) to change,\s*(\d+) to destroy/)
   return m ? { add: Number(m[1]), change: Number(m[2]), destroy: Number(m[3]) } : null

@@ -117,12 +117,12 @@ func (g *GitHubClient) GetRepository(ctx context.Context, owner, name string) (*
 	}, nil
 }
 
-// GetAllTerraformFiles fetches the full content of every .tf and .hcl file
+// GetAllCodeFiles fetches the full content of every .tf and .hcl file
 // (Terragrunt) and every YAML file (TowerCrane manifests live where the
 // project says; the caller picks them) in the repository at the given ref using the Git Trees API (one recursive
 // request instead of walking directories one by one), returning a map of
 // repository-relative path -> raw file content.
-func (g *GitHubClient) GetAllTerraformFiles(ctx context.Context, owner, name, ref string) (map[string]string, error) {
+func (g *GitHubClient) GetAllCodeFiles(ctx context.Context, owner, name, ref string) (map[string]string, error) {
 	tree, _, err := g.client.Git.GetTree(ctx, owner, name, ref, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get repository tree: %w", err)

@@ -3,7 +3,7 @@ import { resourceMapAPI, type ResourceMap } from '../api/resourceMap'
 import { apiError } from '../api/admin'
 
 /**
- * Reading a repository's manifests and Terraform files goes to GitHub and
+ * Reading a repository's manifests and infrastructure code goes to GitHub and
  * takes a while. The last result is kept (in memory, and in localStorage
  * across reloads) and shown right away; a fresh copy is always fetched in
  * the background (stale-while-revalidate).

@@ -78,17 +78,21 @@ func TestProjects(t *testing.T) {
 	}
 	// From a Project manifest: created, then updated by a new commit.
 	m := ProjectFromManifest{Name: "plat", Layout: manifest.Layout{}, ManifestFile: "project.yaml",
-		SourceIDs: []string{infra.ID}, MissingSources: []string{"acme/apps"}, RequestedCloudAccounts: []string{"aws-x"}}
+		SourceIDs: []string{infra.ID}, MissingSources: []string{"acme/apps"}, RequestedCloudAccounts: []string{"aws-x"}, Engine: "terraform"}
 	if created, err := ps.SyncFromManifest(apps.ID, m); err != nil || !created {
 		t.Fatalf("created=%v err=%v", created, err)
 	}
+	if got, err := ps.Get(apps.ID); err != nil || got.Engine != "terraform" {
+		t.Fatalf("the manifest's engine: %+v, %v", got, err)
+	}
+	m.Engine = "" // removed from the manifest: back to the default
 	m.Name, m.MissingSources, m.SourceIDs = "plat2", nil, []string{infra.ID, cfg.ID}
 	if created, err := ps.SyncFromManifest(apps.ID, m); err != nil || created {
 		t.Fatalf("second sync must update: created=%v err=%v", created, err)
 	}
 	got, err := ps.Get(apps.ID)
 	if err != nil || got.Name != "plat2" || got.ManifestFile != "project.yaml" || len(got.MissingSources) != 0 ||
-		len(got.Sources) != 2 || len(got.RequestedCloudAccounts) != 1 {
+		len(got.Sources) != 2 || len(got.RequestedCloudAccounts) != 1 || got.Engine != manifest.EngineOpenTofu {
 		t.Fatalf("synced project = %+v, %v", got, err)
 	}
 	if ids, _ := ps.ManifestProjects(); !contains(ids, apps.ID) || contains(ids, cfg.ID) {

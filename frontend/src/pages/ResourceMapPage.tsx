@@ -32,8 +32,7 @@ import { CodeBlock } from '../components/ui/CodeBlock'
 import { ApplicationMeta } from '../components/ApplicationMeta'
 import { syncStatus } from '../lib/status'
 import { cn } from '../lib/utils'
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1'
+import { API_URL } from '../api/url'
 
 const NODE_WIDTH = 250
 const NODE_HEIGHT = 76
@@ -270,11 +269,11 @@ export function ResourceMapPage() {
       )}
 
       {loading && !map ? (
-        <Spinner label="Parsing Terraform files..." />
+        <Spinner label="Parsing infrastructure code..." />
       ) : !error && (map?.nodes?.length ?? 0) === 0 ? (
         <EmptyState
           icon={Network}
-          title="No Terraform blocks found"
+          title="No infrastructure blocks found"
           description="TowerCrane didn't find any module, resource or data block on this branch."
         />
       ) : map ? (

@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import axios from 'axios'
-import { Cloud, FolderGit2, GitBranch, Plus, Settings2 } from 'lucide-react'
+import { Cloud, Cog, FolderGit2, GitBranch, Plus, Settings2 } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { Card, CardBody } from '../components/ui/Card'
 import { Dialog } from '../components/ui/Dialog'
@@ -19,8 +19,8 @@ import { useProjects } from '../hooks/useProject'
 import { apiError, integrationAPI, type CloudAccount } from '../api/admin'
 import { useAuth } from '../hooks/useAuth'
 import { atLeast } from '../lib/roles'
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1'
+import { API_URL } from '../api/url'
+import { engineLabel } from '../lib/engine'
 
 /** Connected repositories (the inventory projects pick from). */
 export async function listConnectedRepositories(): Promise<ProjectRepository[]> {
@@ -125,6 +125,10 @@ export function ProjectsPage() {
                         <dd className="font-mono text-muted">{p.source_repositories.map((r) => r.full_name).join(', ')}</dd>
                       </div>
                     )}
+                    <div className="flex items-start gap-1.5" title="Applications can set their own engine">
+                      <Cog className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted" aria-label="Engine" />
+                      <dd className="font-mono text-muted">{engineLabel(p.engine)}</dd>
+                    </div>
                     {p.cloud_account_ids.length > 0 && (
                       <div className="flex items-start gap-1.5">
                         <Cloud className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted" aria-label="Cloud accounts" />

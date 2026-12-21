@@ -106,7 +106,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		if files, err = ghClient.GetAllTerraformFiles(ctx, repo.Owner, repo.Name, branch); err != nil {
+		if files, err = ghClient.GetAllCodeFiles(ctx, repo.Owner, repo.Name, branch); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read repository files: " + err.Error()})
 			return
 		}
@@ -115,7 +115,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 
 	graph, err := tfmap.BuildGraph(files)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to parse Terraform files: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to parse the infrastructure code: " + err.Error()})
 		return
 	}
 

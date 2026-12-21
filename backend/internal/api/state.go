@@ -12,7 +12,7 @@ import (
 	"github.com/JESUSLUG/TowerCrane/backend/internal/tfmap"
 )
 
-// Where an Application instance keeps its Terraform/OpenTofu state.
+// Where an Application instance keeps its OpenTofu state.
 //
 // TowerCrane doesn't store state. The code declares a backend and the
 // manifest says where in it (spec.state, on the Group or the Application):

@@ -61,7 +61,7 @@ func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
 	}
 	m := db.ProjectFromManifest{
 		Name: pm.Metadata.Name, Layout: pm.Layout(), ManifestFile: pm.File,
-		RequestedCloudAccounts: pm.Spec.CloudAccounts,
+		RequestedCloudAccounts: pm.Spec.CloudAccounts, Engine: pm.Spec.Engine,
 	}
 	for _, src := range pm.Spec.Sources {
 		if id, ok := byName[strings.ToLower(src)]; ok {

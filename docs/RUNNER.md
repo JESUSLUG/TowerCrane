@@ -13,7 +13,7 @@ Terragrunt hooks and `run_cmd`. TowerCrane runs that code in a **runner**, chose
 ## The docker runner
 
 Each operation (a plan, an apply, a destroy, a confirmed apply) gets its own container from the
-**runner image** (`backend/runner.Dockerfile`: OpenTofu, Terragrunt, git and CA certificates, nothing
+**runner image** (`backend/runner.Dockerfile`: the engines you chose, git and CA certificates, nothing
 else). Its commands (`init`, `plan`, `show`, `apply`...) run in it one after the other, and the container
 is removed, with everything in it, when the operation ends.
 
@@ -69,6 +69,7 @@ The proxy narrows what the backend can call, but it doesn't make container creat
 | Variable | Default | |
 |---|---|---|
 | `TOWERCRANE_RUNNER` | `local` | `docker` or `local` |
+| `TOWERCRANE_ENGINES` | `opentofu,terragrunt` | Engines this TowerCrane offers, both runners: see [below](#engines-and-versions) |
 | `DOCKER_HOST` | Docker's default socket | e.g. `tcp://docker-proxy:2375` |
 | `TOWERCRANE_RUNNER_IMAGE` | `towercrane-runner:latest` | Must exist on the Docker host (TowerCrane never pulls it) |
 | `TOWERCRANE_RUNNER_NETWORK` | `towercrane-runner` | Must exist; keep it apart from TowerCrane's own network |
@@ -86,13 +87,31 @@ warning at startup and every operation fails with the same clear message until i
 
 ### Engines and versions
 
+`TOWERCRANE_ENGINES` is a comma-separated list of what this installation offers: `opentofu` and
+`terragrunt`. It defaults to `opentofu,terragrunt`. The runner image is built with that list,
+and an Application can only use what is in it (see [Engines](./MANIFESTS.md#engines)).
+
+To change it with docker compose, set it in a `.env` file next to `docker-compose.yml` and rebuild:
+
+```bash
+echo 'TOWERCRANE_ENGINES=opentofu' >> .env
+docker compose up -d --build
+```
+
+If the backend runs outside compose (`go run ./cmd`), it reads `backend/.env`. Build the image from the same
+file: `docker compose --env-file backend/.env build runner`.
+
+- An unknown name, or `terragrunt` alone (it runs on top of OpenTofu), stops the server at startup.
+- An Application that needs an engine that isn't enabled fails before running anything, even if the binary is
+  installed. So does one whose engine is enabled but missing from the image: rebuild it.
+- Before removing an engine, make sure no Application still uses it: it couldn't be planned or destroyed.
+
 The engine versions are the runner image's: `TOFU_VERSION` (1.13.9) and `TERRAGRUNT_VERSION` (v1.2.1)
 build arguments of `backend/runner.Dockerfile`. Keep them at least as new as your code needs: with an
 older OpenTofu, `init` fails on newer arguments (S3 `use_lockfile`, for example, needs 1.10). Declaring
 `required_version` in your code turns a mismatch into a clear message. The local runner uses whatever
 the machine has installed, so moving from `local` to `docker` can change the version your code runs
-with: compare `tofu version` on both. Terraform (BUSL) isn't included; add its binary to the image to use
-`spec.source.engine: terraform`.
+with: compare `tofu version` on both.
 
 Every sandbox starts empty, so `init` downloads the providers on every operation (a few seconds each,
 more for large providers such as `aws`). That is deliberate: a provider cache shared between projects is
@@ -128,8 +147,8 @@ can: other repositories' workspaces, a local `backend/.env`, a key file given in
 `GITHUB_APP_PRIVATE_KEY_PATH` and, on a cloud VM, the instance metadata. Use it for development, or only
 with repositories whose merges you trust.
 
-The binaries must be on the server's `PATH`; `TOWERCRANE_TOFU_BIN`, `TOWERCRANE_TERRAFORM_BIN` and
-`TOWERCRANE_TERRAGRUNT_BIN` override their paths.
+The binaries must be on the server's `PATH`; `TOWERCRANE_TOFU_BIN` and `TOWERCRANE_TERRAGRUNT_BIN` override
+their paths.
 
 ## Known limitations
 

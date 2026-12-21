@@ -143,7 +143,7 @@ func DiffGate(app *manifest.Application, oldFiles, newFiles map[string]string, c
 		}
 		if !hcl || err != nil {
 			if !wholeFile {
-				msg := "not a Terraform file: only a rule with blocks [\"*\"] can allow changing it"
+				msg := "not an OpenTofu file: only a rule with blocks [\"*\"] can allow changing it"
 				if err != nil {
 					msg = "TowerCrane can't parse this file (" + err.Error() + "): only a rule with blocks [\"*\"] can allow it"
 				}

@@ -312,7 +312,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 	live := oh.liveLogFor(operation)
 
 	// One operation at a time per repository clone (the workspace holds the
-	// lock of the clone Terraform runs in).
+	// lock of the clone OpenTofu runs in).
 	ws, err := oh.openWorkspace(operation, repo, operation.Application)
 	if err != nil {
 		oh.fail(operation, "", err.Error())

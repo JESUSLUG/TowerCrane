@@ -60,7 +60,7 @@ func parseSymbols(filename, content string) ([]fileSymbol, error) {
 				continue
 			}
 		}
-		// Top-level attributes are not valid Terraform (Terragrunt's inputs
+		// Top-level attributes are not valid OpenTofu (Terragrunt's inputs
 		// that aren't an object literal, for one); still track them so a
 		// change is never invisible.
 		out = append(out, fileSymbol{id: name, text: text(attr.SrcRange), refs: attr.Expr.Variables()})

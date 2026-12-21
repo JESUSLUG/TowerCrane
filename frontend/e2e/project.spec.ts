@@ -31,6 +31,12 @@ test.describe('project page', () => {
     await expect(dialog).toBeHidden()
   })
 
+  test('the project says which engine it uses, in the list and on its page', async ({ page }) => {
+    await expect(page.locator('main')).toContainText(/engine: \w+/)
+    await page.goto('/projects')
+    await expect(page.locator('main a[href^="/projects/"]').first().getByLabel('Engine')).toBeVisible()
+  })
+
   test('Refresh answers with a toast', async ({ page }) => {
     await page.getByRole('button', { name: 'Refresh' }).click()
     await expect(await lastToast(page)).toContainText(/\([0-9a-f]{7}\)|failed/i)

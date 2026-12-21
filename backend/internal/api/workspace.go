@@ -14,7 +14,7 @@ import (
 // appWorkspace is where one operation of an Application runs: the
 // project's configuration repository gives the manifests (at ConfigSHA),
 // and the repository with the Application's code (spec.source.repo, or the
-// configuration repository itself) is cloned at CodeSHA. Terraform runs in
+// configuration repository itself) is cloned at CodeSHA. OpenTofu runs in
 // CodePath, and the policy (editScope, diff, baseline) looks at the code's
 // commits.
 type appWorkspace struct {
@@ -107,7 +107,7 @@ func (oh *OperationHandler) openWorkspace(op *db.Operation, project *models.Repo
 	}
 
 	// The code lives elsewhere: the configuration clone is only read (at a
-	// fixed commit), so its lock can go; Terraform runs in the code clone.
+	// fixed commit), so its lock can go; OpenTofu runs in the code clone.
 	unlockConfig()
 	unlockCode := git.LockWorkspace(code.FullName)
 	token, err := oh.gh.Token(context.Background(), code)
@@ -141,7 +141,7 @@ func (oh *OperationHandler) openWorkspace(op *db.Operation, project *models.Repo
 }
 
 // mergeProjectFiles combines the manifests of the configuration repository
-// (where its layout keeps them) with the Terraform/Terragrunt files of a code
+// (where its layout keeps them) with the OpenTofu/Terragrunt files of a code
 // repository (its YAML, manifests included, is not the project's
 // configuration).
 func mergeProjectFiles(config, code map[string]string, layout manifest.Layout) map[string]string {

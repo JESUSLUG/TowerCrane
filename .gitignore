@@ -5,7 +5,7 @@
 *.pem
 *.key
 
-# Terraform / OpenTofu / Terragrunt local files (state can hold secrets)
+# OpenTofu / Terragrunt local files (state can hold secrets)
 *.tfstate
 *.tfstate.*
 .terraform/

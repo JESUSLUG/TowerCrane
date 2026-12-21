@@ -1,7 +1,7 @@
 import axios from 'axios'
 import type { CloudAccountOverride } from './projects'
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080/api/v1'
+import type { Engine } from '../lib/engine'
+import { API_URL } from './url'
 
 export type MapNodeKind = 'module' | 'resource' | 'data'
 export type MapEdgeKind = 'contains' | 'depends-on'
@@ -71,7 +71,7 @@ export interface MapApplication {
   /** Applications using some of the same module directories. */
   shares_modules_with: string[]
   resource_count: number
-  engine: 'opentofu' | 'terraform'
+  engine: Engine
   /** source.path is a Terragrunt unit. */
   terragrunt: boolean
   /** Repository with its code (owner/name): spec.source.repo or the configuration repository. */

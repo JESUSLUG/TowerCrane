@@ -79,6 +79,23 @@ func TestAffectedApps(t *testing.T) {
 	}
 }
 
+func TestAffectedAppsProjectEngine(t *testing.T) {
+	head := "apiVersion: towercrane.io/v1alpha1\nkind: "
+	files := map[string]string{
+		"project.yaml": head + "Project\nmetadata:\n  name: p\nspec:\n  engine: opentofu\n",
+		"a.yaml":       head + "Application\nmetadata:\n  name: a\nspec:\n  source:\n    path: a\n",
+		"b.yaml":       head + "Application\nmetadata:\n  name: b\nspec:\n  source:\n    path: b\n    engine: opentofu\n",
+	}
+	var in []appInputs
+	for _, a := range manifest.LoadIn(files, manifest.Layout{}).Apps {
+		in = append(in, appInputs{App: a, Files: files, Settled: db.Settled{ConfigSHA: "old", SourceSHA: "old"}, CodeRepo: "acme/cfg", CodeHead: "head"})
+	}
+	r := affectedApps(in, "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return []string{"project.yaml"}, nil })
+	if r["a"] == "" || r["b"] != "" {
+		t.Errorf("only a takes its engine from the project: %v", r)
+	}
+}
+
 // The code of an Application lives in another repository than its manifest.
 func TestAffectedAppsSeparateCodeRepo(t *testing.T) {
 	cfg := map[string]string{

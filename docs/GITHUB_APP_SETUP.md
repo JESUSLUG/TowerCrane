@@ -119,5 +119,6 @@ account. It never inherits the server's own AWS, database, GitHub or TowerCrane 
 
 ### tofu
 
-The backend runs `tofu` (OpenTofu) and `git`. The backend Docker image includes both. When running the backend
-with `go run`, install OpenTofu locally (https://opentofu.org/docs/intro/install/).
+With `docker compose`, operations run in the runner image, which has the engines (OpenTofu and Terragrunt by
+default). When running the backend with `go run`, install `git` and OpenTofu locally
+(https://opentofu.org/docs/intro/install/). See [RUNNER.md](./RUNNER.md#engines-and-versions).
