@@ -169,7 +169,7 @@ func (p *PRChecker) evaluate(ctx context.Context, repo *models.Repository, numbe
 		if prev := before.ByName(app.Metadata.Name); prev == nil || prev.Hash != app.Hash {
 			policyChanges++
 		}
-		violations += len(tfmap.DiffGate(app, oldFiles, newFiles, changed))
+		violations += len(tfmap.DiffGate(app, oldFiles, newFiles, withoutState(changed)))
 	}
 
 	switch {

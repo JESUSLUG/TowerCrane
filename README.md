@@ -84,9 +84,9 @@ To block the memory instead of asking, see [the full example](./docs/MANIFESTS.m
   destroyed as the policy says; a removed manifest only stops managing its Application (its resources stay).
 - **Groups and promotion**: one instance per group (`vpc@sandbox`, `vpc@prod`), each with its own cloud
   account, state, history and approvals; `dependsOn` and `after:` set the order.
-- **State where you say**: the code declares an empty backend (`backend "s3" {}`) and the Group says
-  where each instance's state goes; TowerCrane refuses anything that would make two instances share
-  one state.
+- **Your state, your code**: the code says where the state goes, as usual (`backend`, or Terragrunt's `remote_state`).
+  TowerCrane refuses to run when two Applications use the same state or when it moved. Local states can be committed
+  to git for you.
 - **Rollouts**: only what a commit affects is planned; confirming applies exactly the saved plan.
 - **Jobs**: ephemeral Applications brought up and destroyed on a schedule.
 - **Isolated runs**: with `TOWERCRANE_RUNNER=docker`, every plan, apply and destroy runs in its own

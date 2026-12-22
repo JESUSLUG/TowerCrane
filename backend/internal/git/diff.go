@@ -181,6 +181,22 @@ func ReadFilesAt(workDir, ref string, suffixes ...string) (map[string]string, er
 	return files, nil
 }
 
+// ChangedFiles lists the files that differ between two commits (both paths of
+// a rename).
+func ChangedFiles(dir, a, b string) ([]string, error) {
+	out, err := gitOutput(dir, "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", a, b, "--")
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), nil
+}
+
+// FileAt reads one file of a commit.
+func FileAt(dir, ref, file string) ([]byte, error) {
+	out, err := gitOutput(dir, "cat-file", "blob", ref+":"+file)
+	return []byte(out), err
+}
+
 // EmptyTree is git's well-known empty tree object; diffing against it shows
 // every file as added (used for the first ever apply of an environment).
 const EmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"

@@ -493,6 +493,33 @@ func (s *dockerSession) Export(sessionPath, hostFile string) error {
 	}
 }
 
+// maxReadFile bounds ReadFile: what it reads comes from code TowerCrane
+// doesn't trust.
+const maxReadFile = 1 << 20
+
+// ReadFile reads a small file the engines wrote.
+func (s *dockerSession) ReadFile(sessionPath string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	rc, _, err := s.r.cli.CopyFromContainer(ctx, s.id, sessionPath)
+	if err != nil {
+		if client.IsErrNotFound(err) {
+			return nil, fs.ErrNotExist
+		}
+		return nil, fmt.Errorf("docker runner: failed to read %s: %w", sessionPath, err)
+	}
+	defer rc.Close()
+	tr := tar.NewReader(rc)
+	hdr, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("docker runner: failed to read %s: %w", sessionPath, err)
+	}
+	if hdr.Typeflag != tar.TypeReg || hdr.Size > maxReadFile {
+		return nil, fmt.Errorf("docker runner: %s is not a small regular file", sessionPath)
+	}
+	return io.ReadAll(tr)
+}
+
 // SyncBack copies files the engines left in the working directory back to
 // the server's clone: local state (terraform.tfstate, its backup,
 // terraform.tfstate.d/) and .terraform.lock.hcl. Without it, a project on

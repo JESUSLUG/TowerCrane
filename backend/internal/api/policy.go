@@ -145,7 +145,7 @@ func (oh *OperationHandler) evaluateApp(repoID string, ws *appWorkspace) (*appDe
 		for i, d := range diffs {
 			changed[i] = d.Path
 		}
-		dec.Violations = tfmap.DiffGate(app, oldCode, mergeProjectFiles(newFiles, headCode, oh.projects.Layout(repoID)), changed)
+		dec.Violations = tfmap.DiffGate(app, oldCode, mergeProjectFiles(newFiles, headCode, oh.projects.Layout(repoID)), withoutState(changed))
 		return dec, nil
 	}
 
@@ -173,7 +173,7 @@ func (oh *OperationHandler) evaluateApp(repoID string, ws *appWorkspace) (*appDe
 		for i, d := range diffs {
 			changed[i] = d.Path
 		}
-		dec.Violations = tfmap.DiffGate(app, oldFiles, newFiles, changed)
+		dec.Violations = tfmap.DiffGate(app, oldFiles, newFiles, withoutState(changed))
 	}
 	return dec, nil
 }

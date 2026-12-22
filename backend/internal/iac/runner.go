@@ -60,6 +60,8 @@ type Session interface {
 	Import(hostFile string) (string, error)
 	// Export copies a file the session produced to the server.
 	Export(sessionPath, hostFile string) error
+	// ReadFile reads a file of the session (fs.ErrNotExist when missing).
+	ReadFile(sessionPath string) ([]byte, error)
 	// SyncBack copies these files or directories (local state, the
 	// providers lock file) from sessionDir back to hostDir, the working
 	// directory in the server's clone, which keeps them between operations.

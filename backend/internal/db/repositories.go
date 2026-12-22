@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
@@ -176,14 +177,15 @@ const repoColumns = `id, name, full_name, url, owner, description, private, gith
 // ClaimCommit records sha as the latest default-branch commit handled for a
 // repository. It returns true only for the first caller that reports this
 // commit, so a push seen by both the webhook and the poller runs once.
-func (s *RepositoryStore) ClaimCommit(repoID, sha string) (bool, error) {
-	res, err := s.db.Exec(`UPDATE repositories SET last_seen_sha = $1
-		WHERE id = $2 AND last_seen_sha IS DISTINCT FROM $1`, sha, repoID)
-	if err != nil {
-		return false, err
+func (s *RepositoryStore) ClaimCommit(repoID, sha string) (claimed bool, previous string, err error) {
+	err = s.db.QueryRow(`WITH old AS (SELECT id, last_seen_sha FROM repositories WHERE id = $2 FOR UPDATE)
+		UPDATE repositories r SET last_seen_sha = $1 FROM old
+		WHERE r.id = old.id AND old.last_seen_sha IS DISTINCT FROM $1
+		RETURNING COALESCE(old.last_seen_sha, '')`, sha, repoID).Scan(&previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
 	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	return err == nil, previous, err
 }
 
 // InitLastSeen sets the baseline commit for a repository that has none yet

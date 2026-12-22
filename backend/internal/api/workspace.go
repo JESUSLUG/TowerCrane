@@ -30,6 +30,16 @@ type appWorkspace struct {
 	// is the code's current commit, where its files are gone.
 	Prune       bool
 	HeadCodeSHA string
+
+	// Local state in git (see localstate.go). CommitState: the project
+	// commits it. LocalState is the operation's state file in the code
+	// repository ("" for any other backend) and StateInGit its hash there.
+	// StateConflicts are the states whose copy and git's changed separately.
+	CommitState    bool
+	LocalState     string
+	StateInGit     string
+	StateConflicts map[string][]byte
+
 	unlock func()
 }
 

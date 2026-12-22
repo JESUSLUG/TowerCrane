@@ -349,7 +349,7 @@ Two commits merged between two polls are planned together: a plan compares all t
 | Otherwise | Waits in "Waiting for your yes" until an **approver or admin** confirms |
 
 Confirming applies **exactly the saved plan**. It is refused if the branch moved on since the
-plan, and the policy is re-checked first.
+plan (commits with only [local states](#local-state-in-git) don't count), and the policy is re-checked first.
 
 **Emergency mode (admins only)** runs plan, apply or destroy on an Application without the
 policy. It requires typing the Application name, is recorded as EMERGENCY, and doesn't count as
@@ -403,6 +403,7 @@ spec:
     - acme/apps
   cloudAccounts: [aws-prod]         # usable once merged (must exist in TowerCrane)
   engine: opentofu                  # optional: default engine of its Applications (see Engines)
+  commitLocalState: false           # optional: commit local states to git (see State)
 ```
 
 - **Connecting** a repository with a Project manifest creates the project; every new commit of it
@@ -434,7 +435,8 @@ spec:
 - Each operation records two commits: the manifests' and the code's. The web interface shows both with their
   repository, linked to GitHub (`code towercrane-infra@a3e7963 · manifests towercrane-platform@202e26b`); a rollout is
   named after the manifests' commit. The policy (editScope, the diff
-  since the last apply) looks at the code's commits, and a confirmed plan is refused if either moved.
+  since the last apply) looks at the code's commits, and a confirmed plan is refused if either moved
+  (commits with only [local states](#local-state-in-git) don't count).
 - TowerCrane watches every repository of a project: a commit in the configuration plans the Applications
   whose manifest or group changed; a commit in a code repository plans the Applications whose code it
   touches.
@@ -483,12 +485,6 @@ spec:
   cloudAccount: aws-prod            # declared in project.yaml (spec.cloudAccounts)
   after: [sandbox]                  # promotion: prod starts once sandbox applied cleanly
   description: Production
-  state:                            # where its instances keep their state, see "State" below
-    backend: s3
-    config:
-      bucket: acme-tfstate-prod
-      region: us-east-1
-      use_lockfile: true
 ```
 
 An Application lists its groups and TowerCrane runs **one instance per group**, named
@@ -528,18 +524,8 @@ who, when and why, shown in the project's alerts (the bell) and at the top of ev
 uses it (`⚠ EMERGENCY cloud account override ...`). It ends when an admin goes back, or by itself as
 soon as the group's manifest names a different account: the manifest is the truth again.
 
-**State per group.** Every instance needs its own state. Set `spec.state` on the Group (see
-[State](#state)); for Terragrunt units, key `remote_state` by group instead, with the
-`TOWERCRANE_GROUP` TowerCrane sets (along with `TOWERCRANE_APPLICATION`, `TOWERCRANE_INSTANCE` and
-`TOWERCRANE_CLOUD_ACCOUNT`):
-
-```hcl
-remote_state {
-  config = {
-    key = "${get_env("TOWERCRANE_GROUP", "default")}/${path_relative_to_include()}/terraform.tfstate"
-  }
-}
-```
+**State per group.** Every instance needs its own state. The code says where, using the group's name: see
+[State](#state).
 
 **Promotion.** In a rollout, every instance of a group waits for every instance of the groups in
 its `after`. If one of them fails or is rejected, the later group is skipped.
@@ -549,85 +535,97 @@ Applications is applied: protect `.towercrane/groups/` like the rest of `.towerc
 
 ## State
 
-TowerCrane doesn't store OpenTofu state. The **code declares the backend**, with its location
-left out, and the **manifest says where** the state of each instance goes:
+Where the state goes is up to your code: its `backend` block, or Terragrunt's `remote_state`. TowerCrane doesn't
+configure it, and the manifests don't say where it is.
+
+**The same code in several groups** needs one state per group. TowerCrane passes the group's name:
 
 ```hcl
-# network/vpc/backend.tf
+# OpenTofu: declare the variable and use it in the key
+variable "towercrane_group" {
+  type = string
+}
+
 terraform {
-  backend "s3" {}        # TowerCrane fills in bucket, key... per instance
+  backend "s3" {
+    bucket = "acme-tfstate"
+    key    = "${var.towercrane_group}/vpc/terraform.tfstate"
+    region = "us-east-1"
+  }
 }
 ```
 
-```yaml
-# .towercrane/groups/prod.yaml (spec)
-state:
-  backend: s3                       # must match the backend block in the code
-  config:                           # passed to init as -backend-config=<name>=<value>
-    bucket: acme-tfstate-prod
-    region: us-east-1
-    use_lockfile: true
-    key: "{project}/{group}/{app}/terraform.tfstate"   # optional: the s3 default
+```hcl
+# Terragrunt: an environment variable
+remote_state {
+  config = {
+    key = "${get_env("TOWERCRANE_GROUP", "default")}/${path_relative_to_include()}/terraform.tfstate"
+  }
+}
 ```
 
-- `spec.state` on a **Group** applies to all its instances; an **Application** can set its own
-  `spec.state`, which wins (e.g. for a state that already lives under another key). An Application
-  without groups sets it there.
-- Leave `key` out and every instance gets its own state from the default template. Set it only for
-  another layout (`key: "{group}/network/{app}.tfstate"`, e.g. states that already exist) or to share
-  a state on purpose (below).
-- Values may use `{project}`, `{repo}` (the code repository), `{group}`, `{app}` and `{instance}`.
-  Without groups, a `{group}/` path segment is dropped.
-- Values are strings, numbers or booleans (nested settings such as `assume_role { }` aren't supported
-  yet). Credentials are refused (`access_key`, `secret_key`, `token`...): the manifest is in git and
-  every `init` is in the operation log; the cloud account provides them.
-- The backend block must be in a `.tf` file of the root module (an `override.tf` / `*_override.tf`
-  replaces it, as in OpenTofu). TowerCrane doesn't read `.tf.json` files.
-- `{project}` is the project's name (the repository's name for a repository connected without a
-  project). Renaming the project changes the default key, so TowerCrane sees the state as moved (see
-  below).
-- `state` is part of the Group's (or Application's) manifest, so changing where state goes is a
-  policy change like any other.
-- **Terragrunt** units keep using their `remote_state`; `spec.state` on one is an error.
-- With an emulator such as Floci, add what its S3 needs, e.g. `use_path_style: true`,
-  `skip_credentials_validation: true` and `skip_requesting_account_id: true`. The endpoint comes from
-  the cloud account.
+- Code that runs in one group, or one directory per environment, needs none of this: write the key as usual.
+- Without groups the variable isn't set: give it a `default`.
+- TowerCrane also sets `TOWERCRANE_APPLICATION`, `TOWERCRANE_INSTANCE` and `TOWERCRANE_CLOUD_ACCOUNT` in the
+  environment.
+- Variables in a `backend` block are an OpenTofu feature (1.8 or later). With an engine that doesn't have them, use one
+  directory per environment or Terragrunt.
+- Settings passed from outside the code (`-backend-config`) aren't supported.
 
-**Sharing a state on purpose.** Whether instances share a state is your decision; TowerCrane only
-makes sure it is written down. Add `shared: true` to the state of **every** instance that shares it:
-
-```yaml
-# both groups/sandbox.yaml and groups/prod.yaml (spec)
-state:
-  backend: s3
-  shared: true
-  config:
-    bucket: acme-tfstate
-    key: vpc.tfstate           # fixed: every instance lands here
-```
-
-For a state the code sets (a backend fixed in the code, or local state), put `state: {shared: true}`
-alone on the Applications or Groups; on an Application it keeps its group's `spec.state` and only
-allows sharing it. Every operation of a shared state says so in its log
-(`State shared on purpose (spec.state.shared) with vpc@sandbox`).
-
-**What TowerCrane refuses**, before running anything:
+**What TowerCrane refuses.** After `init` it reads where the state really is, and stops before planning when:
 
 | Situation | Why |
 |---|---|
-| `spec.state` but no `backend` block (or another type) in the code | The settings would have nowhere to go |
-| An empty `backend "s3" {}` in the code but no `spec.state` | Nothing would say where the state goes |
-| Two instances resolving to the same state (e.g. a fixed `key` in a Group used by one Application in two groups) | They would overwrite each other; reported when the manifests are loaded. Allowed with `shared: true` on all of them |
-| One directory run by several instances (an Application in several groups) on **local state**, or on a backend **fixed in the code**, without `spec.state` | They would share one state. Allowed with `state: {shared: true}` on all of them |
-| An instance whose state **moved** since its last apply | It would start from an empty state and plan to create everything again |
+| Another Application of the project already uses that state | Each would undo what the other applied |
+| The state **moved** since the last apply | It would start from an empty state and plan to create everything again |
+| A local state is committed to git, without `commitLocalState` | Updating the repository would replace it with the older one in git |
 
-When an instance's state has to move: migrate it yourself (`tofu init -migrate-state`), then an admin
-runs an **emergency apply**, which accepts the new location. Adding `spec.state` to an instance whose
-backend was fully written in the code counts as a move too, even if it points to the same place.
+It records only the place (bucket, key...), never the backend's credentials. For a backend it can't locate (e.g. `pg`)
+the log says so, and only a change of backend counts as a move.
 
-An instance alone in its directory, without a backend, still runs on **local state** (a file in
-TowerCrane's clone of the repository on the server), with a warning in the operation log: it isn't
-shared or backed up, so use it only to try things out.
+**Moving a state.** Migrate it yourself (`tofu init -migrate-state`), then an admin runs an **emergency apply**, which
+accepts the new location.
+
+**Local state** works for trying things out: it is a file on the TowerCrane server, not shared or backed up, and the log
+warns about it. Its name must end in `.tfstate`. With the docker runner it must also be inside the repository. A
+Terragrunt unit must give the full path, because it runs from a cache folder:
+
+```hcl
+remote_state {
+  backend = "local"
+  config  = { path = "${get_terragrunt_dir()}/terraform.tfstate" }
+}
+```
+
+### Local state in git
+
+Teams that keep the state in the repository can let TowerCrane commit it. It is one choice for the whole project, off by
+default:
+
+```yaml
+# project.yaml
+spec:
+  commitLocalState: true
+```
+
+After each apply or destroy, even a failed one, TowerCrane opens a pull request in the code repository with the state file
+and merges it. If the branch rules require a review or a check, the pull request waits for it.
+
+- The code repository must be connected through the GitHub App, with *Contents: Read and write* and
+  *Pull requests: Read and write*. After changing them, accept the change in the installation (see
+  [GITHUB_APP_SETUP.md](./GITHUB_APP_SETUP.md)).
+- With several groups, put the group in the path, e.g.
+  `${get_terragrunt_dir()}/states/${get_env("TOWERCRANE_GROUP")}/terraform.tfstate`: each needs its own file.
+- These commits don't start a rollout, and a plan waiting for a "yes" stays valid.
+- If the pull request waits or fails, the operation doesn't: TowerCrane keeps its own copy of the state, uses it, and
+  tries again on the next operation. The operation's log says so.
+- That copy lives in `WORKSPACE_DIR`, next to the clones. The default is a temporary folder, which a restart of the
+  machine may empty: set it to a disk that lasts, or a state still waiting to be merged could be lost.
+- After a destroy the file stays in the repository, with no resources in it.
+- If someone commits a newer version of the same state, TowerCrane takes it. If git and TowerCrane's copy changed
+  separately, it stops until someone reverts the one in git or an admin runs an emergency plan, which takes it.
+- A `.gitignore` with `*.tfstate` doesn't get in the way.
+- A state may contain secrets. Committing it is each team's decision.
 
 ## Diagrams (switched off)
 
@@ -702,7 +700,7 @@ spec:
 
 ## Rollouts and `dependsOn`
 
-Every merge starts a **rollout**: all Applications of the commit, in an order where each one comes
+Every merge (except one with only [local states](#local-state-in-git)) starts a **rollout**: all Applications of the commit, in an order where each one comes
 after its `dependsOn`. Only the ones the commit can affect are planned: an Application is compared
 with the last commit where it ended well (applied, no changes or unchanged) and planned when any of its
 files changed since then (its directories, modules, Terragrunt includes such as `root.hcl`, its
