@@ -141,6 +141,11 @@ export const integrationAPI = {
     const res = await axios.post(`${API_URL}/cloud-accounts`, { provider: 'aws', ...data }, { headers: authHeaders() })
     return res.data
   },
+  /** Empty keys (both) keep the stored ones. */
+  async updateCloudAccount(id: string, data: NewCloudAccount): Promise<CloudAccount> {
+    const res = await axios.put(`${API_URL}/cloud-accounts/${id}`, data, { headers: authHeaders() })
+    return res.data
+  },
   async verifyCloudAccount(id: string): Promise<CloudAccount> {
     const res = await axios.post(`${API_URL}/cloud-accounts/${id}/verify`, {}, { headers: authHeaders() })
     return res.data

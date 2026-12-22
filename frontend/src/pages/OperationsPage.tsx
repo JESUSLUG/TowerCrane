@@ -1,28 +1,28 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import {
+  ArrowRight,
   ChevronDown,
   History,
-  ScrollText,
-  ShieldAlert,
   Siren,
-  Terminal,
 } from 'lucide-react';
 import { operationAPI } from '../api/operations';
 import { useOperationStore } from '../store/operationStore';
 import type { Operation } from '../store/operationStore';
 import type { MapApplication } from '../api/resourceMap';
+import { useRollouts } from '../hooks/useRollouts';
 import { useResourceMap } from '../hooks/useResourceMap';
 import { Layout } from '../components/Layout';
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card';
+import { ButtonLink } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
 import { Alert } from '../components/ui/Alert';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Field, Select } from '../components/ui/Field';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import { commitItems } from '../components/ui/CommitRef';
 import { MetaLine } from '../components/ui/MetaLine';
-import { CodeBlock } from '../components/ui/CodeBlock';
 import { cn } from '../lib/utils';
 import { atLeast } from '../lib/roles';
 import { operationStatus } from '../lib/status';
@@ -31,6 +31,7 @@ import { apiError } from '../api/admin';
 import { RefreshButton } from '../components/RefreshButton';
 import { InstanceName } from '../components/InstanceName';
 import { AwaitingYesCard, RunOperationCard } from '../components/operations';
+import { OperationOutput } from '../components/OperationOutput';
 
 export function OperationsPage() {
   const { repo_id } = useParams<{ repo_id: string }>();
@@ -52,6 +53,9 @@ export function OperationsPage() {
       setError(apiError(err, 'Failed to load operations'));
     }
   }, [repositoryId]);
+
+  // New commits, an Application that starts after its dependencies, someone else's "yes".
+  useRollouts(repositoryId, loadOperations);
 
   // Applications come from the project's manifests.
   // (cached: shown at once, refreshed in the background)
@@ -203,7 +207,7 @@ export function OperationRow({ operation }: { operation: Operation }) {
               <Badge tone="neutral">No changes</Badge>
             )}
             <InstanceName name={operation.application || operation.environment} className="font-mono text-sm font-medium text-ink" />
-            <MetaLine items={[operation.working_dir, operation.commit_sha?.slice(0, 7)]} />
+            <MetaLine items={[operation.working_dir, ...commitItems(operation)]} />
           </div>
           {operation.policy_note && <p className="text-xs text-muted">{operation.policy_note.split('\n')[0]}</p>}
           <p className="text-xs text-muted">{new Date(operation.created_at).toLocaleString()}</p>
@@ -212,49 +216,15 @@ export function OperationRow({ operation }: { operation: Operation }) {
       </button>
 
       {expanded && (
-        <div className="space-y-3 border-t border-line bg-canvas px-4 py-3">
-          {operation.error && <OutputBlock icon={Terminal} label="Error" content={operation.error} danger />}
-          {operation.policy_note && operation.policy_note.includes('\n') && (
-            <OutputBlock icon={ShieldAlert} label="Policy" content={operation.policy_note} />
-          )}
-          {operation.plan && <OutputBlock icon={ScrollText} label="Plan output" content={operation.plan} diff />}
-          {operation.log && operation.log !== operation.plan && (
-            <OutputBlock icon={ScrollText} label="Log" content={operation.log} diff />
-          )}
-          {!operation.error && !operation.plan && !operation.log && (
-            <p className="text-sm text-muted">No output available for this operation.</p>
-          )}
+        <div className="border-t border-line bg-canvas px-4 py-3">
+          <div className="mb-3 flex justify-end">
+            <ButtonLink size="sm" to={`/projects/${operation.repository_id}/operations/${operation.id}`}>
+              <ArrowRight className="h-4 w-4" /> Open operation
+            </ButtonLink>
+          </div>
+          <OperationOutput operation={operation} />
         </div>
       )}
-    </div>
-  );
-}
-
-interface OutputBlockProps {
-  icon: typeof Terminal;
-  label: string;
-  content: string;
-  diff?: boolean;
-  danger?: boolean;
-}
-
-function OutputBlock({ icon: Icon, label, content, diff, danger }: OutputBlockProps) {
-  return (
-    <div>
-      <p
-        className={cn(
-          'mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide',
-          danger ? 'text-danger' : 'text-muted'
-        )}
-      >
-        <Icon className="h-3.5 w-3.5" />
-        {label}
-      </p>
-      <CodeBlock
-        content={content}
-        diff={diff}
-        className={cn('max-h-64', danger && 'border-danger/30 bg-danger-soft text-danger-ink')}
-      />
     </div>
   );
 }

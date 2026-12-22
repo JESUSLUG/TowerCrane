@@ -157,12 +157,13 @@ func (h *IntegrationsHandler) ListCloudAccounts(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"accounts": out})
 }
 
-type createCloudAccountRequest struct {
-	Name            string `json:"name" binding:"required"`
-	Provider        string `json:"provider"`
-	AWSAccountID    string `json:"aws_account_id" binding:"required"`
-	AccessKeyID     string `json:"access_key_id" binding:"required"`
-	SecretAccessKey string `json:"secret_access_key" binding:"required"`
+type cloudAccountRequest struct {
+	Name         string `json:"name" binding:"required"`
+	Provider     string `json:"provider"`
+	AWSAccountID string `json:"aws_account_id" binding:"required"`
+	// The keys may be left out (both) when updating: the stored ones stay.
+	AccessKeyID     string `json:"access_key_id"`
+	SecretAccessKey string `json:"secret_access_key"`
 	Region          string `json:"region" binding:"required"`
 	EndpointURL     string `json:"endpoint_url"`
 }
@@ -170,7 +171,23 @@ type createCloudAccountRequest struct {
 // CreateCloudAccount stores AWS access-key credentials (the secret is
 // encrypted at rest and never returned) and verifies them right away.
 func (h *IntegrationsHandler) CreateCloudAccount(c *gin.Context) {
-	var req createCloudAccountRequest
+	h.saveCloudAccount(c, &db.CloudAccount{Provider: "aws", CreatedBy: c.GetString("user_id")},
+		h.integrations.CreateCloudAccount, http.StatusCreated)
+}
+
+// UpdateCloudAccount changes an account and verifies it again.
+func (h *IntegrationsHandler) UpdateCloudAccount(c *gin.Context) {
+	acct, err := h.integrations.GetCloudAccount(c.Param("account_id"))
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cloud account not found"})
+		return
+	}
+	h.saveCloudAccount(c, acct, h.integrations.UpdateCloudAccount, http.StatusOK)
+}
+
+// saveCloudAccount fills acct from the request, stores it and verifies it.
+func (h *IntegrationsHandler) saveCloudAccount(c *gin.Context, acct *db.CloudAccount, store func(*db.CloudAccount) error, status int) {
+	var req cloudAccountRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -187,6 +204,14 @@ func (h *IntegrationsHandler) CreateCloudAccount(c *gin.Context) {
 		Region:          strings.TrimSpace(req.Region),
 		EndpointURL:     strings.TrimRight(strings.TrimSpace(req.EndpointURL), "/"),
 	}
+	if acct.ID != "" && creds.AccessKeyID == "" && creds.SecretAccessKey == "" {
+		secret, err := secrets.Decrypt(acct.SecretEnc)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		creds.AccessKeyID, creds.SecretAccessKey = acct.AccessKeyID, secret
+	}
 	if err := creds.Validate(); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -197,12 +222,9 @@ func (h *IntegrationsHandler) CreateCloudAccount(c *gin.Context) {
 		return
 	}
 
-	acct := &db.CloudAccount{
-		Name: strings.TrimSpace(req.Name), Provider: "aws", AWSAccountID: creds.AccountID,
-		AccessKeyID: creds.AccessKeyID, SecretEnc: enc, Region: creds.Region, EndpointURL: creds.EndpointURL,
-		CreatedBy: c.GetString("user_id"),
-	}
-	if err := h.integrations.CreateCloudAccount(acct); err != nil {
+	acct.Name, acct.AWSAccountID, acct.AccessKeyID = strings.TrimSpace(req.Name), creds.AccountID, creds.AccessKeyID
+	acct.SecretEnc, acct.Region, acct.EndpointURL = enc, creds.Region, creds.EndpointURL
+	if err := store(acct); err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
 			c.JSON(http.StatusConflict, gin.H{"error": "a cloud account with that name already exists"})
 			return
@@ -217,7 +239,7 @@ func (h *IntegrationsHandler) CreateCloudAccount(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load cloud account"})
 		return
 	}
-	c.JSON(http.StatusCreated, toCloudAccountDTO(saved))
+	c.JSON(status, toCloudAccountDTO(saved))
 }
 
 // VerifyCloudAccount re-runs the STS identity check.

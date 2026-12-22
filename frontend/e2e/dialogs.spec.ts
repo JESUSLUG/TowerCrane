@@ -26,3 +26,20 @@ test('Add AWS account opens a dialog with the form', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
 })
+
+test('editing a cloud account shows it filled in, without its keys', async ({ page }) => {
+  await page.goto('/integrations?tab=cloud')
+  const edit = page.getByRole('button', { name: /^Edit / }).first()
+  test.skip(!(await present(edit)), 'no cloud accounts')
+  const name = (await edit.getAttribute('aria-label'))!.replace(/^Edit /, '')
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: `Edit ${name}` })
+  await expect(dialog.getByLabel('Name')).toHaveValue(name)
+  await expect(dialog.getByLabel('Region')).not.toHaveValue('')
+  await expect(dialog.getByLabel('Secret access key')).toHaveValue('')
+  await expect(dialog.getByLabel('Secret access key')).not.toHaveAttribute('required')
+  await dialog.getByLabel('Access key ID').fill('AKIANEW') // one new key needs the other
+  await expect(dialog.getByLabel('Secret access key')).toHaveAttribute('required')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+})

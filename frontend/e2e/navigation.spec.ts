@@ -1,6 +1,14 @@
 import { expect, test } from '@playwright/test'
 import { firstProject, watchErrors } from './helpers'
 
+test('an unknown operation says so and leads back to the list', async ({ page }) => {
+  const project = await firstProject(page)
+  await page.goto(`${project}/operations/00000000-0000-0000-0000-000000000000`)
+  await expect(page.getByText('Operation not available')).toBeVisible()
+  await page.getByRole('link', { name: "See the project's operations" }).click()
+  await expect(page).toHaveURL(new RegExp(`${project}/operations$`))
+})
+
 test('main pages load without errors and set the tab title', async ({ page }) => {
   const errors = watchErrors(page)
   const pages: [string, RegExp][] = [

@@ -122,6 +122,8 @@ run gets exactly the same, checksum-verified providers.
 
 A sandbox can't reach the server's `localhost`. A cloud account with an endpoint (Floci) must use an
 address the sandbox resolves: `http://floci:4566` in the compose setup (Floci joins the runner network).
+With Terragrunt creating the state bucket in S3, use the container's IP on that network instead
+(`http://172.18.0.x:4566`): S3 clients put the bucket in the host name, and `<bucket>.floci` doesn't resolve.
 
 ### Running it
 

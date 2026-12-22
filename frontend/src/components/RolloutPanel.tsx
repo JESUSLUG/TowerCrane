@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useState } from 'react'
+import { ReactNode, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowDown, ArrowUp, Layers, Pause, Play, RotateCcw, Terminal } from 'lucide-react'
 import { Card, CardBody, CardHeader, CardTitle } from './ui/Card'
@@ -6,9 +6,11 @@ import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
 import { Alert } from './ui/Alert'
 import { StatusBadge } from './ui/StatusBadge'
+import { CommitRef } from './ui/CommitRef'
 import { MetaLine } from './ui/MetaLine'
 import { apiError } from '../api/admin'
 import { rolloutAPI, type Rollout, type RolloutItem, type RolloutItemStatus } from '../api/rollouts'
+import { useRollouts } from '../hooks/useRollouts'
 import { rolloutItemStatus, rolloutStatus } from '../lib/status'
 import { cn } from '../lib/utils'
 import { OperationLog } from './OperationLog'
@@ -57,6 +59,7 @@ export function RolloutPanel({
   group,
   ungroupedOnly,
   fallback,
+  onChange,
 }: {
   repoId: string
   isAdmin: boolean
@@ -64,9 +67,10 @@ export function RolloutPanel({
   ungroupedOnly?: boolean
   /** Shown instead when there is no rollout (with these Applications) yet. */
   fallback?: ReactNode
+  /** The rollout changed: reload what the page shows about its Applications. */
+  onChange?: () => void
 }) {
-  const [rollouts, setRollouts] = useState<Rollout[]>([])
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { rollouts, error: loadError, reload: load } = useRollouts(repoId, onChange)
   const [busy, setBusy] = useState<string | null>(null)
   const [openLogs, setOpenLogs] = useState<Set<string>>(new Set())
   const toggleLogs = (app: string) =>
@@ -77,23 +81,7 @@ export function RolloutPanel({
       return next
     })
 
-  const load = useCallback(() => {
-    rolloutAPI
-      .list(repoId)
-      .then((r) => {
-        setRollouts(r)
-        setLoadError(null)
-      })
-      .catch((err) => setLoadError(apiError(err, 'Failed to load rollouts')))
-  }, [repoId])
-
-  useEffect(load, [load])
   const latest = rollouts[0]
-  useEffect(() => {
-    if (latest?.status !== 'running') return
-    const t = setInterval(load, 4000)
-    return () => clearInterval(t)
-  }, [latest?.status, load])
 
   if (!latest) {
     return <>{fallback}</>
@@ -141,13 +129,13 @@ export function RolloutPanel({
           title="Rollout"
           description={
             <>
-              Applications of the latest commit, in the order TowerCrane runs them. dependsOn always wins
+              Applications of the project's latest commits, in the order TowerCrane runs them. dependsOn always wins
               {isAdmin ? '; you can reorder the ones that are still waiting.' : '.'}
             </>
           }
         />
         <div className="flex flex-shrink-0 items-center gap-2">
-          <MetaLine items={[latest.commit_sha.slice(0, 7)]} />
+          <MetaLine items={[<CommitRef label="manifests" repo={latest.config_repo} sha={latest.commit_sha} link />]} />
           <StatusBadge {...rolloutStatus[latest.status]} />
         </div>
       </CardHeader>
@@ -185,6 +173,9 @@ export function RolloutPanel({
                           </Badge>
                         )}
                         {item.paused && <Badge tone="attention">Paused</Badge>}
+                        {item.source_sha && item.source_repo && item.source_repo !== latest.config_repo && (
+                          <MetaLine items={[<CommitRef label="code" repo={item.source_repo} sha={item.source_sha} link />]} />
+                        )}
                         {afterText(item) && <span className="text-xs text-muted">{afterText(item)}</span>}
                       </div>
                       {(item.message || reason) && <p className="break-words text-xs text-muted">{item.message || reason}</p>}

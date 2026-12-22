@@ -42,6 +42,14 @@ func (g *GitHubAccess) Token(ctx context.Context, repo *models.Repository) (stri
 	return token, nil
 }
 
+// Forget drops the repository's cached GitHub App token, so the next call
+// gets a new one with the installation's current permissions.
+func (g *GitHubAccess) Forget(repo *models.Repository) {
+	if g.app != nil && repo.InstallationID != 0 {
+		g.app.Forget(repo.InstallationID)
+	}
+}
+
 // Client returns a GitHub API client for the repository.
 func (g *GitHubAccess) Client(ctx context.Context, repo *models.Repository) (*git.GitHubClient, error) {
 	if repo.InstallationID != 0 && g.app != nil {

@@ -66,4 +66,29 @@ func TestOperationStateLocation(t *testing.T) {
 	if err != nil || last.StateLocation != "s3 bucket=b key=k" {
 		t.Fatalf("last = %+v, %v", last, err)
 	}
+
+	// Each commit comes with its repository; before the code's is known (or
+	// in older operations) only the manifests' is.
+	if last.CommitSHA != "abc" || last.ConfigRepo != r.FullName || last.SourceRepo != "" {
+		t.Fatalf("manifests' commit: %+v", last)
+	}
+	if err := s.UpdateSourceCommit(op.ID, "zz-test/code", "def"); err != nil {
+		t.Fatal(err)
+	}
+	byApp, err := s.GetByID(op.ID)
+	if err != nil || byApp.SourceRepo != "zz-test/code" || byApp.SourceCommitSHA != "def" || byApp.ConfigRepo != r.FullName {
+		t.Fatalf("code's commit: %+v %v", byApp, err)
+	}
+	rollouts := NewRolloutStore(database)
+	if err := rollouts.CreateTables(); err != nil {
+		t.Fatal(err)
+	}
+	ro := &Rollout{RepositoryID: repo, CommitSHA: "abc", Items: []*RolloutItem{{Application: "vpc@prod", SourceSHA: "def", SourceRepo: "zz-test/code"}}}
+	if err := rollouts.Create(ro); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rollouts.Get(ro.ID)
+	if err != nil || got.ConfigRepo != r.FullName || got.Items[0].SourceRepo != "zz-test/code" || got.Items[0].SourceSHA != "def" {
+		t.Fatalf("rollout: %+v %v", got, err)
+	}
 }

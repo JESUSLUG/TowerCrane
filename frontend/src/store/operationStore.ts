@@ -9,7 +9,12 @@ export interface Operation {
   /** Application name (manifest metadata.name). */
   application: string;
   working_dir: string;
+  /** The manifests' commit, in config_repo ("owner/name"). */
   commit_sha?: string;
+  config_repo?: string;
+  /** The code's commit, in source_repo (absent in old operations). */
+  source_commit_sha?: string;
+  source_repo?: string;
   created_at: string;
   log?: string;
   error?: string;

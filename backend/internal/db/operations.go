@@ -21,6 +21,10 @@ type Operation struct {
 	// CommitSHA, or the head of its spec.source.repo when the code lives in
 	// another repository.
 	SourceCommitSHA string `json:"source_commit_sha,omitempty"`
+	// SourceRepo ("owner/name") is the repository of SourceCommitSHA, empty
+	// in operations older than this field; ConfigRepo is CommitSHA's.
+	SourceRepo string `json:"source_repo,omitempty"`
+	ConfigRepo string `json:"config_repo,omitempty"`
 	Plan         string `json:"plan,omitempty"`       // tofu plan output
 	Log          string `json:"log"`                  // operation log
 	Error        string `json:"error,omitempty"`      // error message if failed
@@ -105,6 +109,7 @@ func (os *OperationStore) CreateTables() error {
 		// Instance names (app@group) can be longer than 63 characters.
 		`ALTER TABLE operations ALTER COLUMN application TYPE VARCHAR(255)`,
 		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS source_commit_sha VARCHAR(40)`,
+		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS source_repo VARCHAR(255)`,
 		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS state_location TEXT`,
 		`CREATE INDEX IF NOT EXISTS idx_operations_application ON operations(repository_id, application)`,
 		`ALTER TABLE operations ADD COLUMN IF NOT EXISTS prune BOOLEAN NOT NULL DEFAULT FALSE`,
@@ -120,14 +125,16 @@ const operationColumns = `id, repository_id, user_id, type, status, environment,
 	COALESCE(commit_sha, ''), COALESCE(plan, ''), COALESCE(log, ''), COALESCE(error, ''),
 	emergency, has_changes, awaiting_confirmation, COALESCE(policy_note, ''), COALESCE(plan_file, ''),
 	COALESCE(source_plan_id::text, ''), created_at, started_at, completed_at,
-	COALESCE(source_commit_sha, COALESCE(commit_sha, '')), COALESCE(plan_sha256, ''), COALESCE(state_location, ''), prune`
+	COALESCE(source_commit_sha, COALESCE(commit_sha, '')), COALESCE(plan_sha256, ''), COALESCE(state_location, ''), prune,
+	COALESCE(source_repo, ''), COALESCE((SELECT full_name FROM repositories WHERE id = repository_id), '')`
 
 func scanOperation(row interface{ Scan(...any) error }) (*Operation, error) {
 	op := &Operation{}
 	err := row.Scan(&op.ID, &op.RepositoryID, &op.UserID, &op.Type, &op.Status, &op.Environment, &op.Application, &op.WorkingDir,
 		&op.CommitSHA, &op.Plan, &op.Log, &op.Error,
 		&op.Emergency, &op.HasChanges, &op.AwaitingConfirmation, &op.PolicyNote, &op.PlanFile,
-		&op.SourcePlanID, &op.CreatedAt, &op.StartedAt, &op.CompletedAt, &op.SourceCommitSHA, &op.PlanSHA256, &op.StateLocation, &op.Prune)
+		&op.SourcePlanID, &op.CreatedAt, &op.StartedAt, &op.CompletedAt, &op.SourceCommitSHA, &op.PlanSHA256, &op.StateLocation, &op.Prune,
+		&op.SourceRepo, &op.ConfigRepo)
 	if err != nil {
 		return nil, err
 	}
@@ -244,15 +251,16 @@ func (os *OperationStore) UpdateCommit(id, sha string) error {
 	return err
 }
 
-// UpdateSourceCommit records the commit of the Application's code.
 // SetStateLocation records where an operation's state is.
 func (os *OperationStore) SetStateLocation(id, location string) error {
 	_, err := os.db.Exec(`UPDATE operations SET state_location = $1 WHERE id = $2`, location, id)
 	return err
 }
 
-func (os *OperationStore) UpdateSourceCommit(id, sha string) error {
-	_, err := os.db.Exec(`UPDATE operations SET source_commit_sha = $1 WHERE id = $2`, sha, id)
+// UpdateSourceCommit records the commit of the Application's code and the
+// repository ("owner/name") it belongs to.
+func (os *OperationStore) UpdateSourceCommit(id, repo, sha string) error {
+	_, err := os.db.Exec(`UPDATE operations SET source_repo = NULLIF($1, ''), source_commit_sha = $2 WHERE id = $3`, repo, sha, id)
 	return err
 }
 

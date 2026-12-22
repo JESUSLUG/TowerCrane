@@ -1,14 +1,17 @@
-import { BrowserRouter as Router, Routes, Route, Navigate, useParams } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom'
 import { useAuth } from './hooks/useAuth'
 import { useAuthStore } from './store/authStore'
 import { Spinner } from './components/ui/Spinner'
 import { Toaster } from './components/ui/Toaster'
+import { forgetPage, pageAfterSignIn, rememberPage } from './lib/returnTo'
 import { ConfirmProvider } from './components/ui/ConfirmDialog'
 import { LoginPage } from './pages/LoginPage'
 import { AuthCallback } from './pages/AuthCallback'
 import { DashboardPage } from './pages/DashboardPage'
 import { RepositoriesPage } from './pages/RepositoriesPage'
 import { OperationsPage } from './pages/OperationsPage'
+import { OperationPage } from './pages/OperationPage'
 import { TeamPage } from './pages/TeamPage'
 import { SetupPage } from './pages/SetupPage'
 import { InvitePage } from './pages/InvitePage'
@@ -22,6 +25,19 @@ import { NotFoundPage } from './pages/NotFoundPage'
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, token, user } = useAuth()
   const failed = useAuthStore((s) => s.error)
+  const { pathname, search } = useLocation()
+  const signedIn = useRef(false)
+  const refused = !isAuthenticated && !(token && !user && !failed)
+  // Opened without a session: come back here after signing in. Not after a
+  // sign-out, which starts over at the dashboard.
+  useEffect(() => {
+    if (isAuthenticated) {
+      signedIn.current = true
+      forgetPage()
+    } else if (refused && !signedIn.current) {
+      rememberPage(pathname + search)
+    }
+  }, [isAuthenticated, refused, pathname, search])
   // With a token but no user yet, the user is still loading: wait instead of
   // redirecting, or deep links (e.g. GitHub's redirect back with
   // ?installation_id=...) would lose their URL.
@@ -43,7 +59,7 @@ function AppContent() {
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/setup" element={<SetupPage />} />
       <Route path="/invite/:token" element={<InvitePage />} />
-      <Route path="/" element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <LoginPage />} />
+      <Route path="/" element={isAuthenticated ? <Navigate to={pageAfterSignIn()} replace /> : <LoginPage />} />
       <Route
         path="/dashboard"
         element={
@@ -65,6 +81,14 @@ function AppContent() {
         element={
           <ProtectedRoute>
             <OperationsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/projects/:repo_id/operations/:operation_id"
+        element={
+          <ProtectedRoute>
+            <OperationPage />
           </ProtectedRoute>
         }
       />

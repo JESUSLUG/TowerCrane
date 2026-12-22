@@ -41,6 +41,9 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	mapHandler := NewMapHandler(repoStore, userStore, operationStore, integrationStore, gh, snapshots, projectStore)
 	operationHandler.projects = projectStore
 	repoHandler.projects = projectStore
+	if PRCommentsEnabled() {
+		rollouts.announce = NewPRCommenter(repoStore, projectStore, gh).Announce
+	}
 	// Projects come from Project manifests (kind: Project).
 	projectSync := NewProjectSync(projectStore, repoStore, snapshots, gh)
 	snapshots.onNew = projectSync.Sync
@@ -157,6 +160,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 			admin.DELETE("/integrations/github/installations/:installation_id", integrationsHandler.RemoveInstallation)
 			member.GET("/cloud-accounts", integrationsHandler.ListCloudAccounts)
 			admin.POST("/cloud-accounts", integrationsHandler.CreateCloudAccount)
+			admin.PUT("/cloud-accounts/:account_id", integrationsHandler.UpdateCloudAccount)
 			admin.POST("/cloud-accounts/:account_id/verify", integrationsHandler.VerifyCloudAccount)
 			admin.DELETE("/cloud-accounts/:account_id", integrationsHandler.DeleteCloudAccount)
 			admin.PUT("/repositories/:repo_id/cloud-accounts", integrationsHandler.SetRepositoryCloudAccounts)

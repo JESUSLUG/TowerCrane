@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Mail, ArrowLeft } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { useAuthStore } from '../store/authStore'
+import { pageAfterSignIn } from '../lib/returnTo'
 import { AuthDivider, AuthShell } from '../components/AuthShell'
 import { Button } from '../components/ui/Button'
 import { Alert } from '../components/ui/Alert'
@@ -72,7 +73,7 @@ export function LoginPage() {
 
       const data = await response.json()
       await startSession(data.token)
-      navigate('/dashboard')
+      navigate(pageAfterSignIn())
     } catch (err) {
       setError('Login failed. Please try again.')
     } finally {

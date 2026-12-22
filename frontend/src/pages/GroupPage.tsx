@@ -6,6 +6,7 @@ import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
 import { PageHeader } from '../components/ui/PageHeader'
+import { CommitRef } from '../components/ui/CommitRef'
 import { MetaLine } from '../components/ui/MetaLine'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { CodeBlock } from '../components/ui/CodeBlock'
@@ -65,7 +66,7 @@ export function GroupPage() {
                   items={[
                     group.cloud_account,
                     `${apps.length} Applications`,
-                    map?.commit_sha && `commit ${map.commit_sha.slice(0, 7)}`,
+                    map?.commit_sha && <CommitRef label="manifests" repo={map.config_repo} sha={map.commit_sha} link />,
                     map?.read_at && `read ${timeAgo(map.read_at)}`,
                   ]}
                 />
@@ -90,7 +91,7 @@ export function GroupPage() {
 
           <JobsPanel repoId={repo_id} group={group.name} canRun={canApply} />
 
-          <RolloutPanel repoId={repo_id} isAdmin={isAdmin} group={group.name} />
+          <RolloutPanel repoId={repo_id} isAdmin={isAdmin} group={group.name} onChange={load} />
 
           <div className="mb-8 mt-8 grid grid-cols-1 gap-4 lg:grid-cols-3">
             <Card className="lg:col-span-2" highlight={group.override ? 'danger' : undefined}>

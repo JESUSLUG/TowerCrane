@@ -7,6 +7,7 @@ import { Card, CardBody, CardHeader, CardTitle } from './ui/Card'
 import { Button } from './ui/Button'
 import { Badge } from './ui/Badge'
 import { Field, Input } from './ui/Field'
+import { commitItems } from './ui/CommitRef'
 import { MetaLine } from './ui/MetaLine'
 import { CodeBlock, PlanSummary } from './ui/CodeBlock'
 import { InstanceName } from './InstanceName'
@@ -73,7 +74,7 @@ export function AwaitingYesCard({
                         <Siren className="h-3 w-3" /> Emergency
                       </Badge>
                     )}
-                    <MetaLine items={[op.working_dir, op.commit_sha?.slice(0, 7)]} />
+                    <MetaLine items={[op.working_dir, ...commitItems(op, true)]} />
                   </div>
                   {op.policy_note && <p className="whitespace-pre-wrap break-words text-xs text-muted">{op.policy_note}</p>}
                 </div>

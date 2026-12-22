@@ -144,7 +144,7 @@ func (oh *OperationHandler) recordEmptyDestroy(plan *db.Operation) {
 		log.Printf("prune: %s: %v", plan.Application, err)
 		return
 	}
-	oh.operationStore.UpdateSourceCommit(op.ID, plan.SourceCommitSHA)
+	oh.operationStore.UpdateSourceCommit(op.ID, plan.SourceRepo, plan.SourceCommitSHA)
 	oh.operationStore.Complete(op.ID, "success", op.Log, "")
 }
 
@@ -186,7 +186,7 @@ func (oh *OperationHandler) openPruneWorkspace(op *db.Operation, project *models
 		return nil, err
 	}
 	op.SourceCommitSHA = oldCode
-	oh.operationStore.UpdateSourceCommit(op.ID, oldCode)
+	oh.operationStore.UpdateSourceCommit(op.ID, code.FullName, oldCode)
 
 	if code.ID == project.ID {
 		if !codeIsGone(app, configFiles) {

@@ -11,7 +11,8 @@
 //	GITHUB_APP_PRIVATE_KEY_PATH   path to the PEM file
 //
 // Required app permissions: Contents (read), Metadata (read), Commit
-// statuses (read & write), Pull requests (read), Members (read, org).
+// statuses (read & write), Pull requests (read; write to comment on merged
+// ones), Members (read, org).
 // Subscribed events: Push, Pull request, Installation.
 package githubapp
 

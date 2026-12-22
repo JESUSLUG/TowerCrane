@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../store/authStore'
+import { pageAfterSignIn } from '../lib/returnTo'
 
 export const OAUTH_STATE_KEY = 'oauth_state'
 
@@ -35,7 +36,7 @@ export function useAuth() {
   const handleCallbackToken = (token: string) => {
     setToken(token)
     useAuthStore.getState().fetchCurrentUser().then(() => {
-      navigate('/dashboard')
+      navigate(pageAfterSignIn())
     })
   }
 

@@ -38,7 +38,7 @@ the organization's own settings instead.
 | Setup URL | `http://localhost:5173/integrations/github/callback` (also tick "Redirect on update") |
 | Webhook | untick **Active** (webhooks are paused, see step 2) |
 
-**Repository permissions:** Contents: *Read*; Metadata: *Read*; Commit statuses: *Read and write*; Pull requests: *Read*.
+**Repository permissions:** Contents: *Read*; Metadata: *Read*; Commit statuses: *Read and write*; Pull requests: *Read* (*Read and write* for [comments on pull requests](#comments-on-merged-pull-requests)).
 Optional: Administration: *Read*, so the repository page can also check classic branch protection (pull requests and Code Owners reviews required). Rulesets are checked without it.
 **Organization permissions:** Members: *Read*. TowerCrane uses this to check whether someone signing in belongs to the org.
 **Subscribe to events:** Push, Pull request.
@@ -100,6 +100,28 @@ Results of the check:
 
 Only declared Applications are checked. The PR check is off by default; enable it with `TOWERCRANE_PR_CHECKS=true`.
 
+### Comments on merged pull requests
+
+With `TOWERCRANE_PR_COMMENTS=true` (off by default), TowerCrane comments on the pull request whose merge it
+processed:
+
+- when a plan is ready and waits for approval;
+- when everything finished, applied or not.
+
+A comment lists each Application the merge affects, its result and links to its plan and apply (each operation has its own page). It never includes
+the plan or an error, only the project and Application names: anyone who can read the repository reads the comment.
+
+- **Permission**: change the GitHub App's *Pull requests* to **Read and write**, then accept it in the
+  installation (GitHub → Settings → Applications → your app → Review request). Without it TowerCrane works the
+  same and logs that it can't comment. No restart is needed: a denied comment is tried again once with a new token.
+- A commit pushed without a pull request gets no comment.
+- **Links** use `FRONTEND_URL`: it must be an address your team can open.
+  Someone who is not signed in reaches the linked page after signing in.
+- TowerCrane processes the latest commit of the default branch. If two pull requests are merged between two polls,
+  only the last one gets the comment, and its plan covers both.
+- If another merge comes before a plan is approved, the newer plan replaces it: the older pull request gets no
+  further comments, and its links show the plan as it ended.
+
 ## 6. Add the Floci AWS account
 
 1. Start Floci from the TowerCrane repo: `docker compose up -d floci`. It listens on `http://localhost:4566`.
@@ -109,10 +131,15 @@ Only declared Applications are checked. The PR check is off by default; enable i
    - Account ID: `000000000000` (Floci's default account)
    - Access key / secret: `test` / `test` (Floci accepts any non-empty value)
    - Region: `us-east-1`
-   - Endpoint URL: `http://localhost:4566`, or `http://floci:4566` if the backend runs inside the same compose
+   - Endpoint URL: `http://localhost:4566`, or `http://floci:4566` if the backend runs inside the same compose.
+     With `TOWERCRANE_RUNNER=docker` it must be an address the sandboxes reach
+     ([RUNNER.md](./RUNNER.md))
 3. **Save and verify**. TowerCrane calls STS `GetCallerIdentity` on Floci and checks the account ID.
 4. Declare it in the project's `project.yaml` (`cloudAccounts: [floci-dev]`) and merge: it is usable at once.
    For a project created by hand, pick it in the project's **Settings**.
+
+To change an account later (its endpoint, region, keys or name), an admin edits it with the pencil next to it. Leave both
+keys empty to keep the stored ones. Saving verifies it again. The manifests refer to it by name: after renaming it, update them.
 
 tofu then runs with `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` and `AWS_ENDPOINT_URL` from that
 account. It never inherits the server's own AWS, database, GitHub or TowerCrane variables.
