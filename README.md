@@ -42,11 +42,32 @@ spec:
 GitHub (branch protection, `CODEOWNERS`). The cloud accounts `project.yaml` declares are usable once merged.
 Using any other one is an admin's emergency switch. Full reference: [docs/MANIFESTS.md](./docs/MANIFESTS.md).
 
-### Example: one Lambda, two teams
+### Keep it as simple as you like
 
-Developers change the environment variables and the image. The infrastructure team changes the memory, and
-applies it outside TowerCrane. `editScope` says what the code may change; `syncPolicy` says how each planned
-change is applied:
+**A small team** can allow everything and rely on the pull request's reviewers. This is a whole manifest for a
+Lambda:
+
+```yaml
+# .towercrane/lambda.yaml
+apiVersion: towercrane.io/v1alpha1
+kind: Application
+metadata:
+  name: lambda
+spec:
+  groups: [prod]
+  source:
+    path: lambda
+  editScope:
+    all: true                    # any change to the code is allowed
+  syncPolicy:
+    apply: auto                  # what is merged is applied, deletes included
+```
+
+Only the first apply waits for a "yes".
+
+**Or two teams can share the same Lambda.** Developers change the environment variables and the image. The
+infrastructure team changes the memory, and applies it outside TowerCrane. `editScope` says what the code may
+change; `syncPolicy` says how each planned change is applied:
 
 ```yaml
 # .towercrane/lambda.yaml (spec)
