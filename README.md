@@ -42,6 +42,51 @@ spec:
 GitHub (branch protection, `CODEOWNERS`). The cloud accounts `project.yaml` declares are usable once merged.
 Using any other one is an admin's emergency switch. Full reference: [docs/MANIFESTS.md](./docs/MANIFESTS.md).
 
+### Example: one Lambda, two teams
+
+Developers change the environment variables and the image. The infrastructure team changes the memory, and
+applies it outside TowerCrane. `editScope` says what the code may change; `syncPolicy` says how each planned
+change is applied:
+
+```yaml
+# .towercrane/lambda.yaml (spec)
+source:
+  path: lambda
+editScope:
+  rules:
+    - files: ["lambda/*"]
+      blocks: ["resource.aws_lambda_function.this"]   # only the function, memory included
+syncPolicy:
+  apply: manual                                       # anything else waits for a "yes"
+  rules:
+    - when:
+        actions: [update]
+        resources: ["aws_lambda_function.this"]
+        attributes: ["environment", "image_uri"]
+      apply: auto
+    - when:
+        resources: ["aws_lambda_function.this"]
+        attributes: ["memory_size"]
+      apply: reject
+    - when:
+        actions: [delete, replace]
+        resources: ["aws_lambda_function.this"]
+      apply: reject
+```
+
+`reject` looks at the plan: what still differs between the code and the cloud. So when a developer merges a new
+variable after the infrastructure team changed the memory:
+
+| The infrastructure team | The plan has | Result |
+|---|---|---|
+| Applied and merged it | the variable | Applied |
+| Merged it, not applied yet | the variable and the memory | Blocked until they apply it and a new plan runs |
+| Applied it, not merged yet | the variable and the memory going back | Blocked until they merge it |
+
+TowerCrane doesn't notice changes made outside it: [plan again](./docs/MANIFESTS.md#planning-again) once they are
+applied. Both sides must use the same state. Keep the memory allowed in `editScope`: it compares the code with the last
+commit TowerCrane applied, so leaving the memory out would block the variable even in the first case.
+
 ## Features
 
 - **Policy as code**: `syncPolicy` decides per change, down to single attributes (`auto`, `manual`, `reject`; the strictest wins, the plan is applied whole), and `editScope` limits which files and HCL blocks an Application may change (down to
@@ -61,10 +106,12 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 - **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`). A project
   sets its engine in `project.yaml` (`spec.engine`), and an Application can set its own (`spec.source.engine`).
   A `terragrunt.hcl` in the path runs it through Terragrunt. See [Engines](#engines).
+- **Pull request comments** (optional): a merged pull request says when its plan waits for approval and when it
+  finished, with links. See [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md#comments-on-merged-pull-requests).
 - **Access**: email/password or GitHub sign-in; roles member, approver and admin; credentials encrypted at
   rest. Admin-only emergency mode is recorded as EMERGENCY.
-- **Web UI**: groups, Applications (logs, operations, manifest), resource map, team, integrations and a
-  project alerts bell.
+- **Web UI**: groups, Applications (logs, operations, manifest), a page per operation, team, integrations and a
+  project alerts bell. Open pages follow new commits, plans and approvals on their own.
 
 ## Engines
 

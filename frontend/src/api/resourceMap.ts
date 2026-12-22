@@ -125,6 +125,8 @@ export interface DiagramView {
 export interface ResourceMap {
   /** Commit the view was built from (default branch: what TowerCrane last read). */
   commit_sha?: string
+  /** Its repository ("owner/name"): the manifests'. */
+  config_repo?: string
   /** When TowerCrane read it from GitHub (every poll interval or on Refresh). */
   read_at?: string
   diagrams: DiagramView[] | null

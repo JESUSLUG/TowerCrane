@@ -173,7 +173,7 @@ deletes or replaces. The plan as a whole gets the strictest decision:
 
 | Decision | Effect |
 |---|---|
-| `auto` | Applied without asking (after a merge) |
+| `auto` | Applied without asking (after a merge). It is still planned first: the plan is what the policy checks and what is applied |
 | `manual` | Waits for an approver's "yes" |
 | `reject` | Never applied, not even with a "yes"; Applications that depend on it are skipped |
 
@@ -291,15 +291,17 @@ every first apply), the `reject` rules, the `editScope` of code changes and the 
 
 ## Applying
 
-TowerCrane polls GitHub (every 3 minutes by default; **Refresh** checks right away). It plans
-every Application after each new commit on the default branch. Then:
+TowerCrane polls GitHub (every 3 minutes by default; **Refresh** checks right away). After a new commit on the
+default branch it plans the Applications the commit affects (see
+[Rollouts](#rollouts-and-dependson)).
+Two commits merged between two polls are planned together: a plan compares all the code with the cloud. Then:
 
 | Plan result | What happens |
 |---|---|
 | No changes | Nothing |
 | Blocked by the policy | The plan shows why |
 | Every change `auto`, within the edit scope, not the first apply | Applied automatically |
-| Some change `reject` | Cancelled; its dependents are skipped |
+| Some change `reject` | Nothing is applied, not even its other changes; its dependents are skipped |
 | Otherwise | Waits in "Waiting for your yes" until an **approver or admin** confirms |
 
 Confirming applies **exactly the saved plan**. It is refused if the branch moved on since the
@@ -307,8 +309,34 @@ plan, and the policy is re-checked first.
 
 **Emergency mode (admins only)** runs plan, apply or destroy on an Application without the
 policy. It requires typing the Application name, is recorded as EMERGENCY, and doesn't count as
-the policy's baseline. A normal destroy needs `editScope.all: true` and a rule that doesn't reject
+the policy's baseline: code outside the `editScope` still blocks the next plans until it is allowed or reverted. A normal destroy needs `editScope.all: true` and a rule that doesn't reject
 delete.
+
+### Planning again
+
+TowerCrane looks at GitHub, not at the cloud. After a change made outside it (someone applied by hand, or fixed
+what blocked a plan), nothing happens until there is a new plan:
+
+| How | Who | Plans | If every change is `auto` |
+|---|---|---|---|
+| **Retry** or **Plan** in the rollout | admin | That Application, and the ones skipped because of another | Applied |
+| **Plan** in the Application | member | That Application | Waits for a "yes" |
+| **Refresh → Plan again** | member | Every Application of the project | Applied |
+| The next merge in the project | - | What it affects, and what hasn't ended well yet | Applied |
+
+### Status of an Application
+
+| Status | Its latest operation |
+|---|---|
+| Synced | An apply, or a plan without changes |
+| Out of sync | A plan with changes that hasn't been applied |
+| Running | Is still running |
+| Error | Failed |
+| Destroyed | A destroy |
+| Not applied yet | None |
+
+It is what TowerCrane saw the last time it looked: a change made in the cloud afterwards doesn't show until the
+next plan.
 
 ## Projects and code repositories
 
@@ -359,7 +387,9 @@ spec:
 
 - The repository must be one of the project's code repositories (an admin chooses them in the project's
   settings); otherwise the Application fails before running anything.
-- Each operation records two commits: the manifests' and the code's. The policy (editScope, the diff
+- Each operation records two commits: the manifests' and the code's. The web interface shows both with their
+  repository, linked to GitHub (`code towercrane-infra@a3e7963 · manifests towercrane-platform@202e26b`); a rollout is
+  named after the manifests' commit. The policy (editScope, the diff
   since the last apply) looks at the code's commits, and a confirmed plan is refused if either moved.
 - TowerCrane watches every repository of a project: a commit in the configuration plans the Applications
   whose manifest or group changed; a commit in a code repository plans the Applications whose code it

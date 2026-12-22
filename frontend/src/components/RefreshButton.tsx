@@ -23,9 +23,8 @@ export function RefreshButton({ repoId, onProcessing, size = 'md' }: RefreshButt
     setBusy(true)
     try {
       const res = await repoAPI.refresh(repoId, force)
-      const text = `${res.message} (${res.commit_sha.slice(0, 7)})`
-      if (res.processing) toast.success(text)
-      else toast.info(text, { action: { label: 'Plan again', onClick: () => run(true) } })
+      if (res.processing) toast.success(res.message)
+      else toast.info(res.message, { action: { label: 'Plan again', onClick: () => run(true) } })
       onProcessing?.()
     } catch (err) {
       toast.error(apiError(err, 'Refresh failed'))

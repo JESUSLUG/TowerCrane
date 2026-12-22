@@ -10,6 +10,7 @@ import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
 import { PageHeader } from '../components/ui/PageHeader'
+import { CommitRef } from '../components/ui/CommitRef'
 import { MetaLine } from '../components/ui/MetaLine'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { ApplicationMeta } from '../components/ApplicationMeta'
@@ -84,7 +85,7 @@ export function ApplicationsPage() {
               <MetaLine
                 items={[
                   map.branch,
-                  map.commit_sha && `commit ${map.commit_sha.slice(0, 7)}`,
+                  map.commit_sha && <CommitRef label="manifests" repo={map.config_repo} sha={map.commit_sha} link />,
                   map.read_at && `read ${timeAgo(map.read_at)}`,
                   groups.length > 0 && `${groups.length} groups`,
                   `${apps.length} Applications`,
@@ -133,7 +134,7 @@ export function ApplicationsPage() {
       {error && <Alert className="mb-6">{error}</Alert>}
 
       {/* With groups, each group's page holds its rollout; here only the ungrouped one. */}
-      <RolloutPanel repoId={repo_id} isAdmin={isAdmin} ungroupedOnly={groups.length > 0} />
+      <RolloutPanel repoId={repo_id} isAdmin={isAdmin} ungroupedOnly={groups.length > 0} onChange={load} />
 
       {loading ? (
         <Spinner label="Reading the manifests..." />

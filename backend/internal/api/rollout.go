@@ -26,6 +26,8 @@ type RolloutEngine struct {
 	ops       *OperationHandler
 	store     *db.RolloutStore
 	repoStore *db.RepositoryStore
+	// announce comments a rollout on its pull requests; nil: disabled.
+	announce func(*db.Rollout)
 
 	mu        sync.Mutex
 	locks     map[string]*sync.Mutex
@@ -50,17 +52,22 @@ func (e *RolloutEngine) lock(rolloutID string) func() {
 	return m.Unlock
 }
 
+// codeHead is where an Application's code is: "owner/name" and commit.
+type codeHead struct{ Repo, SHA string }
+
 // Start creates the rollout of a commit and runs it.
 //
 // reasons (from affectedApps) says which Applications to plan; the others
 // start as "unchanged". nil plans every Application.
 //
-// codeHeads maps each Application to its code's commit (see appInputs).
+// codeHeads maps each Application to its code's repository and commit.
 //
 // prunes are the Applications whose code is gone: their item plans a
 // destroy instead (see prune.go).
+//
+// commits are the new commits that started it (see prcomment.go).
 func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manifest.Application,
-	reasons map[string]planReason, codeHeads map[string]string, prunes map[string]pruneItem) {
+	reasons map[string]planReason, codeHeads map[string]codeHead, prunes map[string]pruneItem, commits []db.RolloutCommit) {
 	if len(apps) == 0 {
 		return
 	}
@@ -68,13 +75,14 @@ func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manif
 	for _, a := range apps {
 		byName[a.Metadata.Name] = a
 	}
-	r := &db.Rollout{RepositoryID: repo.ID, CommitSHA: sha}
+	r := &db.Rollout{RepositoryID: repo.ID, CommitSHA: sha, Commits: commits}
 	for i, name := range manifest.ApplyOrder(apps) {
 		it := &db.RolloutItem{
 			Application: name,
 			Position:    i,
 			DependsOn:   byName[name].Deps(),
-			SourceSHA:   codeHeads[name],
+			SourceSHA:   codeHeads[name].SHA,
+			SourceRepo:  codeHeads[name].Repo,
 		}
 		if reasons != nil && reasons[name] == "" {
 			it.Status, it.Message = db.ItemUnchanged, "Not planned: none of its files changed since it was last applied"
@@ -109,7 +117,11 @@ func (e *RolloutEngine) Advance(rolloutID string) {
 		repo, plan, it := e.startNext(rolloutID)
 		if plan == nil {
 			e.releaseAdvance(rolloutID) // under the lock: a later change starts a new advancer
+			news := e.takeNews(rolloutID)
 			unlock()
+			if news != nil {
+				e.announce(news)
+			}
 			return
 		}
 		unlock()
@@ -125,6 +137,37 @@ func (e *RolloutEngine) Advance(rolloutID string) {
 		}
 		unlock()
 	}
+}
+
+// takeNews returns the rollout when there is something new to comment on its
+// pull requests: a plan that waits for a "yes", or the end of the rollout.
+// It marks it as commented, so it is said at most once. Nothing is said of a
+// superseded rollout: the newer one covers its changes. Called with the
+// rollout lock held, when nothing else can move.
+func (e *RolloutEngine) takeNews(rolloutID string) *db.Rollout {
+	if e.announce == nil {
+		return nil
+	}
+	r, err := e.store.Get(rolloutID)
+	if err != nil || len(r.Commits) == 0 || r.Status == "superseded" {
+		return nil
+	}
+	news := false
+	for _, it := range r.Items {
+		key := it.AnnounceKey()
+		if it.Status == db.ItemUnchanged || it.Announced == key || (it.Status != db.ItemAwaitingYes && r.Status != "done") {
+			continue
+		}
+		if err := e.store.SetAnnounced(it, key); err != nil {
+			log.Printf("rollout %s: %v", rolloutID, err)
+			return nil
+		}
+		news = true
+	}
+	if !news {
+		return nil
+	}
+	return r
 }
 
 func (e *RolloutEngine) claimAdvance(rolloutID string) bool {

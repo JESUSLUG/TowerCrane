@@ -34,7 +34,8 @@ func NewMapHandler(repoStore *db.RepositoryStore, userStore *db.UserStore, opera
 }
 
 // statusForOperation maps the latest Operation recorded for an environment
-// directory to a sync status badge.
+// directory to a sync status badge: synced means the cloud matched the code
+// the last time TowerCrane looked.
 func statusForOperation(op *db.Operation) string {
 	if op == nil {
 		return "unknown"
@@ -46,8 +47,10 @@ func statusForOperation(op *db.Operation) string {
 		return "running"
 	case op.Type == "apply" && op.Status == "success":
 		return "synced"
-	case op.Type == "plan" && op.Status == "success":
+	case op.Type == "plan" && op.Status == "success" && op.HasChanges:
 		return "out-of-sync"
+	case op.Type == "plan" && op.Status == "success":
+		return "synced" // the infrastructure matches the code
 	case op.Type == "destroy" && op.Status == "success":
 		return "destroyed"
 	default:
@@ -350,6 +353,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		"edges":             edges,
 		"branch":            branch,
 		"commit_sha":        commitSHA,
+		"config_repo":       repo.FullName,
 		"read_at":           readAt,
 	})
 }

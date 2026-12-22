@@ -4,7 +4,7 @@ import { useTabParam } from '../hooks/useTabParam'
 import { Dialog } from '../components/ui/Dialog'
 import { useConfirm } from '../components/ui/ConfirmDialog'
 import { toast } from '../lib/toast'
-import { Building2, Cloud, ExternalLink, Plus, RefreshCw, ShieldCheck, Trash2, User as UserIcon } from 'lucide-react'
+import { Building2, Cloud, ExternalLink, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, User as UserIcon } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
 import { Button, ButtonLink } from '../components/ui/Button'
@@ -283,6 +283,8 @@ function CloudTab() {
   const [error, setError] = useState<string | null>(null)
   const [form, setForm] = useState<NewCloudAccount>(emptyAccount)
   const [showForm, setShowForm] = useState(false)
+  // The account being edited; null when adding one.
+  const [editing, setEditing] = useState<CloudAccount | null>(null)
   const [saving, setSaving] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
@@ -299,17 +301,36 @@ function CloudTab() {
   const set = (key: keyof NewCloudAccount) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm((f) => ({ ...f, [key]: e.target.value }))
 
-  const create = async (e: FormEvent) => {
+  const openForm = (account: CloudAccount | null) => {
+    setEditing(account)
+    setForm(
+      account
+        ? {
+            name: account.name,
+            aws_account_id: account.aws_account_id,
+            access_key_id: '',
+            secret_access_key: '',
+            region: account.region,
+            endpoint_url: account.endpoint_url ?? '',
+          }
+        : emptyAccount
+    )
+    setFormError(null)
+    setShowForm(true)
+  }
+  // Editing keeps the stored keys unless new ones are typed (both).
+  const keysRequired = !editing || !!form.access_key_id || !!form.secret_access_key
+
+  const save = async (e: FormEvent) => {
     e.preventDefault()
     setSaving(true)
     setFormError(null)
     try {
-      const created = await integrationAPI.createCloudAccount(form)
-      setForm(emptyAccount)
+      const saved = editing ? await integrationAPI.updateCloudAccount(editing.id, form) : await integrationAPI.createCloudAccount(form)
       setShowForm(false)
       load()
-      if (created?.verify_error) toast.error(`Saved ${form.name}, but verification failed: ${created.verify_error}`)
-      else toast.success(`Cloud account ${form.name} added`)
+      if (saved?.verify_error) toast.error(`Saved ${form.name}, but verification failed: ${saved.verify_error}`)
+      else toast.success(`Cloud account ${form.name} ${editing ? 'updated' : 'added'}`)
     } catch (err) {
       setFormError(apiError(err, 'Failed to save the cloud account'))
     } finally {
@@ -361,7 +382,7 @@ function CloudTab() {
         open={showForm}
         onClose={() => setShowForm(false)}
         dismissable={!saving}
-        title="Add AWS account"
+        title={editing ? `Edit ${editing.name}` : 'Add AWS account'}
         description="TowerCrane verifies the keys when you save. They are encrypted at rest."
         footer={
           <>
@@ -374,28 +395,42 @@ function CloudTab() {
           </>
         }
       >
-        <form id="cloud-account-form" onSubmit={create} className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <form id="cloud-account-form" onSubmit={save} className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {formError && (
             <Alert className="md:col-span-2" onDismiss={() => setFormError(null)}>
               {formError}
             </Alert>
           )}
-          <Field label="Name">
+          <Field label="Name" hint="Manifests refer to the account by this name.">
             <Input value={form.name} onChange={set('name')} placeholder="floci-dev" required data-autofocus />
           </Field>
           <Field label="AWS account ID" hint="12 digits. Floci uses 000000000000.">
             <Input mono value={form.aws_account_id} onChange={set('aws_account_id')} pattern="\d{12}" inputMode="numeric" required />
           </Field>
-          <Field label="Access key ID">
-            <Input mono value={form.access_key_id} onChange={set('access_key_id')} required autoComplete="off" />
+          <Field label="Access key ID" hint={editing ? 'Leave both keys empty to keep the current ones.' : undefined}>
+            <Input
+              mono
+              value={form.access_key_id}
+              onChange={set('access_key_id')}
+              placeholder={editing?.access_key_id}
+              required={keysRequired}
+              autoComplete="off"
+            />
           </Field>
           <Field label="Secret access key">
-            <Input mono type="password" value={form.secret_access_key} onChange={set('secret_access_key')} required autoComplete="new-password" />
+            <Input
+              mono
+              type="password"
+              value={form.secret_access_key}
+              onChange={set('secret_access_key')}
+              required={keysRequired}
+              autoComplete="new-password"
+            />
           </Field>
           <Field label="Region">
             <Input mono value={form.region} onChange={set('region')} required />
           </Field>
-          <Field label="Endpoint URL (optional)" hint="For Floci: http://localhost:4566. Leave empty for real AWS.">
+          <Field label="Endpoint URL (optional)" hint="For Floci: http://localhost:4566 (with the docker runner, its container's IP). Leave empty for real AWS.">
             <Input mono value={form.endpoint_url} onChange={set('endpoint_url')} />
           </Field>
         </form>
@@ -408,11 +443,7 @@ function CloudTab() {
             description="Access keys are encrypted at rest and only injected into tofu for repositories that use the account. IAM role support is coming later."
           />
           <Button
-            onClick={() => {
-              setForm(emptyAccount)
-              setFormError(null)
-              setShowForm(true)
-            }}
+            onClick={() => openForm(null)}
             className="flex-shrink-0"
           >
             <Plus className="h-4 w-4" /> Add AWS account
@@ -439,6 +470,16 @@ function CloudTab() {
                   <div className="flex flex-shrink-0 gap-2">
                     <Button variant="secondary" size="sm" onClick={() => verify(a.id)} loading={busy === a.id}>
                       {busy !== a.id && <RefreshCw className="h-4 w-4" />} Verify
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => openForm(a)}
+                      disabled={busy === a.id}
+                      aria-label={`Edit ${a.name}`}
+                      title="Edit"
+                    >
+                      <Pencil className="h-4 w-4" />
                     </Button>
                     <Button
                       variant="ghost"

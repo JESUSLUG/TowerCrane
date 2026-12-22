@@ -12,13 +12,25 @@ import (
 // plan (and apply) every Application in an order that respects
 // spec.syncPolicy.dependsOn.
 type Rollout struct {
-	ID           string         `json:"id"`
-	RepositoryID string         `json:"repository_id"`
-	CommitSHA    string         `json:"commit_sha"`
-	Status       string         `json:"status"` // running, done, superseded
-	CreatedAt    time.Time      `json:"created_at"`
-	UpdatedAt    time.Time      `json:"updated_at"`
-	Items        []*RolloutItem `json:"items"`
+	ID           string `json:"id"`
+	RepositoryID string `json:"repository_id"`
+	CommitSHA    string `json:"commit_sha"`
+	// ConfigRepo ("owner/name") is the repository of CommitSHA: the manifests'.
+	ConfigRepo string         `json:"config_repo,omitempty"`
+	Status     string         `json:"status"` // running, done, superseded
+	CreatedAt  time.Time      `json:"created_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
+	Items      []*RolloutItem `json:"items"`
+	// Commits are the new commits that started it, for the comments on
+	// their pull requests. Empty when a person asked for it (forced Refresh).
+	Commits []RolloutCommit `json:"-"`
+}
+
+// RolloutCommit is a new commit of one of the project's repositories: its
+// configuration repository or one of its code repositories.
+type RolloutCommit struct {
+	RepositoryID string `json:"repository_id"`
+	SHA          string `json:"sha"`
 }
 
 // Rollout item statuses.
@@ -67,12 +79,26 @@ type RolloutItem struct {
 	ApplyOpID   string    `json:"apply_op_id,omitempty"`
 	Message     string    `json:"message,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
-	// SourceSHA: commit of the item's code when the rollout started.
-	SourceSHA string `json:"source_sha,omitempty"`
+	// SourceSHA: commit of the item's code when the rollout started, and
+	// SourceRepo ("owner/name") its repository.
+	SourceSHA  string `json:"source_sha,omitempty"`
+	SourceRepo string `json:"source_repo,omitempty"`
 	// Prune: the Application's code was deleted (nothing left in
 	// source.path), so this item plans to destroy it with the code of its
 	// last apply.
 	Prune bool `json:"prune"`
+	// Announced is the outcome last commented on the pull request (see
+	// AnnounceKey), so it is commented only once.
+	Announced string `json:"-"`
+}
+
+// AnnounceKey identifies the item's current outcome: its status and the
+// operation it comes from.
+func (it *RolloutItem) AnnounceKey() string {
+	if it.ApplyOpID != "" {
+		return it.Status + ":" + it.ApplyOpID
+	}
+	return it.Status + ":" + it.PlanOpID
 }
 
 type RolloutStore struct {
@@ -113,7 +139,10 @@ func (s *RolloutStore) CreateTables() error {
 	-- Commit of the item's code when the rollout started (code may live in
 	-- another repository than the rollout's manifests).
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS source_sha VARCHAR(40);
+	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS source_repo VARCHAR(255);
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS prune BOOLEAN NOT NULL DEFAULT FALSE;
+	ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS commits TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS announced VARCHAR(80) NOT NULL DEFAULT '';
 	`)
 	return err
 }
@@ -150,8 +179,12 @@ func (s *RolloutStore) Create(r *Rollout) error {
 	r.ID = uuid.New().String()
 	r.Status = "running"
 	r.CreatedAt, r.UpdatedAt = now, now
-	if _, err := tx.Exec(`INSERT INTO rollouts (id, repository_id, commit_sha, status, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $5)`, r.ID, r.RepositoryID, r.CommitSHA, r.Status, now); err != nil {
+	if r.Commits == nil {
+		r.Commits = []RolloutCommit{}
+	}
+	commits, _ := json.Marshal(r.Commits)
+	if _, err := tx.Exec(`INSERT INTO rollouts (id, repository_id, commit_sha, status, created_at, updated_at, commits)
+		VALUES ($1, $2, $3, $4, $5, $5, $6)`, r.ID, r.RepositoryID, r.CommitSHA, r.Status, now, string(commits)); err != nil {
 		return err
 	}
 	for _, it := range r.Items {
@@ -160,9 +193,9 @@ func (s *RolloutStore) Create(r *Rollout) error {
 			it.Status = ItemWaiting
 		}
 		deps, _ := json.Marshal(nonNilStrings(it.DependsOn))
-		if _, err := tx.Exec(`INSERT INTO rollout_items (rollout_id, application, position, depends_on, status, message, updated_at, source_sha, prune)
-			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, NULLIF($8, ''), $9)`,
-			r.ID, it.Application, it.Position, string(deps), it.Status, it.Message, now, it.SourceSHA, it.Prune); err != nil {
+		if _, err := tx.Exec(`INSERT INTO rollout_items (rollout_id, application, position, depends_on, status, message, updated_at, source_sha, prune, source_repo)
+			VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7, NULLIF($8, ''), $9, NULLIF($10, ''))`,
+			r.ID, it.Application, it.Position, string(deps), it.Status, it.Message, now, it.SourceSHA, it.Prune, it.SourceRepo); err != nil {
 			return err
 		}
 	}
@@ -178,7 +211,8 @@ func nonNilStrings(s []string) []string {
 
 func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 	rows, err := s.db.Query(`SELECT rollout_id, application, position, depends_on, status, paused,
-		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at, prune
+		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at, prune, announced,
+		COALESCE(source_sha, ''), COALESCE(source_repo, '')
 		FROM rollout_items WHERE rollout_id = $1 ORDER BY position, application`, rolloutID)
 	if err != nil {
 		return nil, err
@@ -189,7 +223,8 @@ func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 		it := &RolloutItem{}
 		var deps string
 		if err := rows.Scan(&it.RolloutID, &it.Application, &it.Position, &deps, &it.Status, &it.Paused,
-			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt, &it.Prune); err != nil {
+			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt, &it.Prune, &it.Announced,
+			&it.SourceSHA, &it.SourceRepo); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(deps), &it.DependsOn)
@@ -200,10 +235,13 @@ func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 
 func (s *RolloutStore) Get(id string) (*Rollout, error) {
 	r := &Rollout{}
-	if err := s.db.QueryRow(`SELECT id, repository_id, commit_sha, status, created_at, updated_at FROM rollouts WHERE id = $1`, id).
-		Scan(&r.ID, &r.RepositoryID, &r.CommitSHA, &r.Status, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	var commits string
+	if err := s.db.QueryRow(`SELECT id, repository_id, commit_sha, status, created_at, updated_at, commits,
+		COALESCE((SELECT full_name FROM repositories WHERE id = repository_id), '') FROM rollouts WHERE id = $1`, id).
+		Scan(&r.ID, &r.RepositoryID, &r.CommitSHA, &r.Status, &r.CreatedAt, &r.UpdatedAt, &commits, &r.ConfigRepo); err != nil {
 		return nil, err
 	}
+	_ = json.Unmarshal([]byte(commits), &r.Commits)
 	items, err := s.items(id)
 	if err != nil {
 		return nil, err
@@ -245,6 +283,13 @@ func (s *RolloutStore) UpdateItem(it *RolloutItem) error {
 		apply_op_id = NULLIF($4, '')::uuid, message = NULLIF($5, ''), position = $6, updated_at = $7
 		WHERE rollout_id = $8 AND application = $9`,
 		it.Status, it.Paused, it.PlanOpID, it.ApplyOpID, it.Message, it.Position, time.Now(), it.RolloutID, it.Application)
+	return err
+}
+
+// SetAnnounced records that an item's outcome was commented (AnnounceKey).
+func (s *RolloutStore) SetAnnounced(it *RolloutItem, key string) error {
+	_, err := s.db.Exec(`UPDATE rollout_items SET announced = $1 WHERE rollout_id = $2 AND application = $3`,
+		key, it.RolloutID, it.Application)
 	return err
 }
 

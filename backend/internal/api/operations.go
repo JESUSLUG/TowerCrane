@@ -70,7 +70,12 @@ type OperationResponse struct {
 	Application          string `json:"application"`
 	Environment          string `json:"environment"`
 	WorkingDir           string `json:"working_dir"`
+	// CommitSHA is the manifests' commit, in ConfigRepo; SourceCommitSHA the
+	// code's, in SourceRepo.
 	CommitSHA            string `json:"commit_sha,omitempty"`
+	ConfigRepo           string `json:"config_repo,omitempty"`
+	SourceCommitSHA      string `json:"source_commit_sha,omitempty"`
+	SourceRepo           string `json:"source_repo,omitempty"`
 	CreatedAt            string `json:"created_at"`
 	Log                  string `json:"log,omitempty"`
 	Error                string `json:"error,omitempty"`
@@ -103,6 +108,9 @@ func toOperationResponse(op *db.Operation) *OperationResponse {
 		Environment:          op.Environment,
 		WorkingDir:           op.WorkingDir,
 		CommitSHA:            op.CommitSHA,
+		ConfigRepo:           op.ConfigRepo,
+		SourceCommitSHA:      op.SourceCommitSHA,
+		SourceRepo:           op.SourceRepo,
 		CreatedAt:            op.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		Log:                  op.Log,
 		Error:                op.Error,
@@ -386,8 +394,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 			return
 		}
 		oh.operationStore.UpdatePlan(operation.ID, result.Output)
-		oh.complete(operation, "success", result.Output, "")
-		oh.afterPlan(operation, repo, ws, env, executor, dec, result.HasChanges, opts)
+		oh.afterPlan(operation, repo, ws, env, executor, dec, result, opts)
 
 	case "apply":
 		// A direct apply (approver's explicit decision): plan, check the
@@ -463,11 +470,17 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 // changes), blocked by the policy, applied right away (apply: auto), or
 // waiting for an approver's "yes". Called with the workspace lock held.
 func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repository, ws *appWorkspace, env []string,
-	executor *iac.Executor, dec *appDecision, hasChanges bool, opts runOptions) {
-	plan.HasChanges = hasChanges
+	executor *iac.Executor, dec *appDecision, result *iac.PlanResult, opts runOptions) {
+	// Its result is stored before it shows as finished, so nobody sees a
+	// finished plan without knowing whether it has changes or waits.
+	finish := func() {
+		oh.operationStore.SetPlanResult(plan)
+		oh.complete(plan, "success", result.Output, "")
+	}
+	plan.HasChanges = result.HasChanges
 	plan.PlanFile = planFilePath(plan.ID)
 
-	if !hasChanges {
+	if !result.HasChanges {
 		plan.PolicyNote = "No changes: the infrastructure matches the code"
 		removePlanFile(plan.PlanFile)
 		plan.PlanFile = ""
@@ -475,13 +488,13 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 			plan.PolicyNote = "Nothing left to destroy: its state is empty"
 			oh.recordEmptyDestroy(plan)
 		}
-		oh.operationStore.SetPlanResult(plan)
+		finish()
 		return
 	}
 	sum, err := fileSHA256(plan.PlanFile)
 	if err != nil {
 		plan.PolicyNote = "Apply blocked: the saved plan could not be read: " + err.Error()
-		oh.operationStore.SetPlanResult(plan)
+		finish()
 		return
 	}
 	plan.PlanSHA256 = sum
@@ -489,13 +502,13 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 	if plan.Emergency {
 		plan.AwaitingConfirmation = true
 		plan.PolicyNote = "Emergency plan: only an admin can confirm it, and it will be applied without the TowerCrane policy"
-		oh.operationStore.SetPlanResult(plan)
+		finish()
 		return
 	}
 
 	if !dec.Allowed() {
 		plan.PolicyNote = "Apply blocked. " + dec.Describe()
-		oh.operationStore.SetPlanResult(plan)
+		finish()
 		return
 	}
 	review, err := reviewPlan(executor, plan.PlanFile, dec)
@@ -511,7 +524,7 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		}
 	case opts.auto && review.Decision.Apply == manifest.ApplyAuto && !dec.Onboarding:
 		plan.PolicyNote = "syncPolicy says auto for every change in this plan: applying automatically"
-		oh.operationStore.SetPlanResult(plan)
+		finish()
 		apply := &db.Operation{
 			RepositoryID: plan.RepositoryID,
 			UserID:       plan.UserID,
@@ -541,7 +554,7 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 			plan.PolicyNote = "Waiting for an approver's yes"
 		}
 	}
-	oh.operationStore.SetPlanResult(plan)
+	finish()
 }
 
 // runConfirmedApply applies a confirmed plan.
@@ -578,7 +591,7 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	live := oh.liveLogFor(apply)
 
 	oh.operationStore.UpdateCommit(apply.ID, ws.ConfigSHA)
-	oh.operationStore.UpdateSourceCommit(apply.ID, ws.CodeSHA)
+	oh.operationStore.UpdateSourceCommit(apply.ID, ws.Code.FullName, ws.CodeSHA)
 	planCode := plan.SourceCommitSHA
 	if planCode == "" {
 		planCode = plan.CommitSHA

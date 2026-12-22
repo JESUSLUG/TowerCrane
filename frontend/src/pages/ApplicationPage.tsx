@@ -4,7 +4,7 @@ import { ArrowRight, Boxes, FileCode2, History, Link2, Share2, Terminal } from '
 import { Layout } from '../components/Layout'
 import { Card, CardBody, CardHeader } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
-import { Button } from '../components/ui/Button'
+import { Button, ButtonLink } from '../components/ui/Button'
 import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
@@ -12,6 +12,7 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { Tabs } from '../components/ui/Tabs'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { MetaLine } from '../components/ui/MetaLine'
+import { commitItems } from '../components/ui/CommitRef'
 import { CodeBlock } from '../components/ui/CodeBlock'
 import { Field, Select } from '../components/ui/Field'
 import { ApplicationMeta } from '../components/ApplicationMeta'
@@ -20,6 +21,7 @@ import { RefreshingHint } from '../components/RefreshingHint'
 import { OperationLog } from '../components/OperationLog'
 import { GroupTag, InstanceName } from '../components/InstanceName'
 import { AwaitingYesCard, RunOperationCard } from '../components/operations'
+import { useRollouts } from '../hooks/useRollouts'
 import { useResourceMap } from '../hooks/useResourceMap'
 import { useAuth } from '../hooks/useAuth'
 import { operationAPI } from '../api/operations'
@@ -58,14 +60,19 @@ export function ApplicationPage() {
     reloadMap()
     loadOps()
   }, [reloadMap, loadOps])
+  // New commits, its dependencies' progress, someone else's "yes".
+  useRollouts(repo_id, load)
 
   // Keep the list fresh while something runs (the open log follows itself).
   const running = ops.some((o) => o.status === 'pending' || o.status === 'running')
   useEffect(() => {
     if (!running) return
     const t = setInterval(loadOps, 3000)
-    return () => clearInterval(t)
-  }, [running, loadOps])
+    return () => {
+      clearInterval(t)
+      reloadMap() // it finished: its sync status changed
+    }
+  }, [running, loadOps, reloadMap])
 
   const app = map?.applications?.find((a) => a.name === app_name)
   const awaiting = ops.filter((o) => o.type === 'plan' && o.awaiting_confirmation)
@@ -207,10 +214,13 @@ export function ApplicationPage() {
                           {op.emergency && <Badge tone="danger">Emergency</Badge>}
                           {op.awaiting_confirmation && <StatusBadge state="attention" label="Waiting for yes" />}
                           {op.type === 'plan' && op.status === 'success' && !op.has_changes && <Badge tone="neutral">No changes</Badge>}
-                          <MetaLine className="ml-auto" items={[op.commit_sha?.slice(0, 7), new Date(op.created_at).toLocaleString()]} />
+                          <MetaLine className="ml-auto" items={[...commitItems(op, true), new Date(op.created_at).toLocaleString()]} />
                           <Button size="sm" variant="ghost" onClick={() => showLogs(op.id)} title={`Show the ${op.type} log`}>
                             <Terminal className="h-4 w-4" /> Logs
                           </Button>
+                          <ButtonLink size="sm" variant="ghost" to={`/projects/${repo_id}/operations/${op.id}`}>
+                            <ArrowRight className="h-4 w-4" /> Open
+                          </ButtonLink>
                         </div>
                         {op.policy_note && <p className="mt-1 text-xs text-muted">{op.policy_note.split('\n')[0]}</p>}
                         {op.error && <p className="mt-1 break-words text-xs text-danger">{op.error.split('\n')[0]}</p>}

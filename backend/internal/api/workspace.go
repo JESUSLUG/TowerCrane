@@ -101,7 +101,7 @@ func (oh *OperationHandler) openWorkspace(op *db.Operation, project *models.Repo
 
 	if code.ID == project.ID {
 		op.SourceCommitSHA = op.CommitSHA
-		oh.operationStore.UpdateSourceCommit(op.ID, op.CommitSHA)
+		oh.operationStore.UpdateSourceCommit(op.ID, project.FullName, op.CommitSHA)
 		return &appWorkspace{App: app, ConfigSHA: op.CommitSHA, Code: project, CodePath: configPath,
 			CodeSHA: op.CommitSHA, Files: configFiles, unlock: unlockConfig}, nil
 	}
@@ -130,7 +130,7 @@ func (oh *OperationHandler) openWorkspace(op *db.Operation, project *models.Repo
 		return nil, err
 	}
 	op.SourceCommitSHA = codeSHA
-	oh.operationStore.UpdateSourceCommit(op.ID, codeSHA)
+	oh.operationStore.UpdateSourceCommit(op.ID, code.FullName, codeSHA)
 	codeFiles, err := readRepoFiles(codePath, codeSHA)
 	if err != nil {
 		unlockCode()

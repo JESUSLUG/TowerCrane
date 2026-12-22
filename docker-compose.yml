@@ -95,6 +95,8 @@ services:
       TOWERCRANE_ENCRYPTION_KEY: ${TOWERCRANE_ENCRYPTION_KEY:-}
       FRONTEND_URL: http://localhost:3000
       WORKSPACE_DIR: /workspaces
+      # Comment on merged pull requests (see docs/GITHUB_APP_SETUP.md).
+      TOWERCRANE_PR_COMMENTS: ${TOWERCRANE_PR_COMMENTS:-false}
       # Every operation runs in its own sandbox container (see the runner service).
       TOWERCRANE_RUNNER: docker
       DOCKER_HOST: tcp://docker-proxy:2375

@@ -9,9 +9,13 @@ const stateClasses: Record<StatusState, { badge: string; dot: string }> = {
   inert: { badge: 'bg-subtle text-muted', dot: 'bg-muted/60' },
 }
 
+/** A status this version of the UI doesn't know (e.g. the server is another version) must not break the page. */
+const classesOf = (state?: StatusState) => (state && stateClasses[state]) || stateClasses.inert
+const UNKNOWN = 'Unknown'
+
 /** The state of something (an Application, operation, rollout step): dot + text, never color alone. */
 export function StatusBadge({ state, label, className }: StatusInfo & { className?: string }) {
-  const cls = stateClasses[state]
+  const cls = classesOf(state)
   return (
     <span
       className={cn(
@@ -21,7 +25,7 @@ export function StatusBadge({ state, label, className }: StatusInfo & { classNam
       )}
     >
       <span className={cn('h-1.5 w-1.5 rounded-full', cls.dot)} aria-hidden="true" />
-      {label}
+      {label ?? UNKNOWN}
     </span>
   )
 }
@@ -29,8 +33,8 @@ export function StatusBadge({ state, label, className }: StatusInfo & { classNam
 /** Just the dot, with the label for screen readers and as a tooltip. */
 export function StatusDot({ state, label, className }: StatusInfo & { className?: string }) {
   return (
-    <span className={cn('inline-block h-2.5 w-2.5 flex-shrink-0 rounded-full', stateClasses[state].dot, className)} title={label}>
-      <span className="sr-only">{label}</span>
+    <span className={cn('inline-block h-2.5 w-2.5 flex-shrink-0 rounded-full', classesOf(state).dot, className)} title={label ?? UNKNOWN}>
+      <span className="sr-only">{label ?? UNKNOWN}</span>
     </span>
   )
 }

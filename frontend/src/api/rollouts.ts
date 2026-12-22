@@ -33,6 +33,9 @@ export interface RolloutItem {
   plan_op_id?: string
   apply_op_id?: string
   message?: string
+  /** Its code's commit when the rollout started, in source_repo ("owner/name"). */
+  source_sha?: string
+  source_repo?: string
   updated_at: string
   /** Its code was deleted: this item destroys it (with the code of its last apply). */
   prune: boolean
@@ -42,7 +45,9 @@ export interface RolloutItem {
 export interface Rollout {
   id: string
   repository_id: string
+  /** The manifests' commit, in config_repo ("owner/name"). */
   commit_sha: string
+  config_repo?: string
   status: 'running' | 'done' | 'superseded'
   created_at: string
   updated_at: string

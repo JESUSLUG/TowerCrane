@@ -44,6 +44,11 @@ React single-page app. Plans and applies run either as child processes of the se
    change: apply, wait for a "yes", or reject. (`policy.go`)
 7. **Apply.** Confirming applies exactly the saved plan. Output is streamed into the operation log while it
    runs. (`operations.go`, `livelog.go`)
+8. **Comment** (optional). The pull request of the merge is told when a plan waits for a "yes" and when the
+   rollout ends. (`prcomment.go`)
+
+Open pages ask for the project's rollouts every few seconds and reload what they show when one changes
+(`frontend/src/hooks/useRollouts.ts`).
 
 Jobs (`jobs.go`, `internal/schedule`) bring ephemeral Applications up and down on a cron schedule through the
 same operations; the merged Job is the authorization, so its runs need no "yes".
@@ -52,7 +57,7 @@ same operations; the merged Job is the authorization, so its runs need no "yes".
 
 | Package | Responsibility |
 |---|---|
-| `api` | HTTP handlers, poller, rollout engine, policy, Jobs, PR checks |
+| `api` | HTTP handlers, poller, rollout engine, policy, Jobs, PR checks and comments |
 | `manifest` | Parsing and validating Project, Application, Group and Job manifests |
 | `tfmap` | HCL parsing: resource map, edit scope and plan address matching |
 | `iac` | Runs `tofu` / `terragrunt`; `local` and `docker` runners |

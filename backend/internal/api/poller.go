@@ -222,6 +222,7 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 	}
 	claimed := map[*models.Repository]string{}
 	var head string
+	var heads []string
 	for _, r := range repos {
 		client, err := p.gh.Client(ctx, r)
 		if err != nil {
@@ -238,6 +239,7 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 		if r.ID == repo.ID {
 			head = sha
 		}
+		heads = append(heads, fmt.Sprintf("%s (%s)", r.FullName, short(sha)))
 		ok, err := p.hooks.claimCommit(r, sha)
 		if err != nil {
 			return nil, err
@@ -256,15 +258,15 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 	case len(claimed) > 0:
 		go p.hooks.onClaimedCommits(claimed, "")
 		names := make([]string, 0, len(claimed))
-		for r := range claimed {
-			names = append(names, r.FullName)
+		for r, sha := range claimed {
+			names = append(names, fmt.Sprintf("%s (%s)", r.FullName, short(sha)))
 		}
 		sort.Strings(names)
 		return &RefreshResult{CommitSHA: head, Processing: true, Message: "New commits on " + strings.Join(names, ", ") + ": planning what they affect"}, nil
 	case force && isProject:
 		go p.hooks.onClaimedCommits(nil, repo.ID) // hard refresh: plan everything again
-		return &RefreshResult{CommitSHA: head, Processing: true, Message: "Planning every Application of " + repo.FullName + " again"}, nil
+		return &RefreshResult{CommitSHA: head, Processing: true, Message: "Planning every Application of " + repo.FullName + " again (" + short(head) + ")"}, nil
 	default:
-		return &RefreshResult{CommitSHA: head, Message: "Already up to date"}, nil
+		return &RefreshResult{CommitSHA: head, Message: "Already up to date: " + strings.Join(heads, ", ")}, nil
 	}
 }

@@ -247,7 +247,7 @@ func (h *WebhookHandler) onClaimedCommit(repo *models.Repository, sha string) {
 // or "") is rolled out planning everything (Refresh with force).
 func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string, forceProject string) {
 	ctx := context.Background()
-	projects := map[string]bool{}
+	projects := map[string][]db.RolloutCommit{} // project ID -> its new commits
 	for repo, sha := range commits {
 		if _, err := h.snapshots.readSnapshot(ctx, h.gh, repo, sha); err != nil {
 			log.Printf("webhook: %s: %v", repo.FullName, err)
@@ -258,18 +258,18 @@ func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string,
 			continue
 		}
 		for _, id := range ids {
-			projects[id] = true
+			projects[id] = append(projects[id], db.RolloutCommit{RepositoryID: repo.ID, SHA: sha})
 		}
 	}
 	if forceProject != "" {
-		projects[forceProject] = true
+		projects[forceProject] = nil
 	}
-	for id := range projects {
+	for id, commits := range projects {
 		project, err := h.repoStore.GetRepositoryByID(id)
 		if err != nil {
 			continue
 		}
-		h.processPush(project, id == forceProject)
+		h.processPush(project, id == forceProject, commits)
 	}
 }
 
@@ -292,7 +292,9 @@ func (h *WebhookHandler) claimCommit(repo *models.Repository, sha string) (bool,
 // planAll plans every Application (Refresh with force); otherwise only the
 // ones the new commits can affect are planned (see affected.go) and the
 // rest are "unchanged".
-func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
+//
+// commits are the new commits behind it, if any.
+func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, commits []db.RolloutCommit) {
 	ctx := context.Background()
 
 	// The configuration's files (manifests) at its current commit.
@@ -320,7 +322,7 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 
 	// Each Application's code: its repository's current commit and files.
 	inputs := make([]appInputs, 0, len(rolled))
-	codeHeads := map[string]string{}
+	codeHeads := map[string]codeHead{}
 	// Applications whose code is gone (nothing left in source.path), only
 	// when their code repository could be read: an unreadable repository
 	// must never look like deleted code.
@@ -347,7 +349,7 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 		if in.Settled, err = h.rollouts.store.LastSettled(project.ID, a.Metadata.Name); err != nil {
 			log.Printf("rollout: %s: %v", project.FullName, err)
 		}
-		codeHeads[a.Metadata.Name] = in.CodeHead
+		codeHeads[a.Metadata.Name] = codeHead{Repo: in.CodeRepo, SHA: in.CodeHead}
 		inputs = append(inputs, in)
 	}
 
@@ -360,7 +362,7 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool) {
 			}
 		}
 	}
-	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads, h.prunesFor(project, configHead, codeGone))
+	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads, h.prunesFor(project, configHead, codeGone), commits)
 }
 
 // prunesFor decides what the rollout does with the Applications whose code

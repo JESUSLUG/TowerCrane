@@ -281,6 +281,15 @@ func (s *IntegrationStore) CreateCloudAccount(a *CloudAccount) error {
 	return err
 }
 
+// UpdateCloudAccount replaces an account's name, credentials and region. It
+// keeps its ID, so the repositories attached to it stay attached.
+func (s *IntegrationStore) UpdateCloudAccount(a *CloudAccount) error {
+	_, err := s.db.Exec(`UPDATE cloud_accounts SET name = $1, aws_account_id = $2, access_key_id = $3, secret_enc = $4,
+		region = $5, endpoint_url = NULLIF($6, '') WHERE id = $7`,
+		a.Name, a.AWSAccountID, a.AccessKeyID, a.SecretEnc, a.Region, a.EndpointURL, a.ID)
+	return err
+}
+
 func (s *IntegrationStore) GetCloudAccount(id string) (*CloudAccount, error) {
 	return scanCloudAccount(s.db.QueryRow(`SELECT `+cloudAccountColumns+` FROM cloud_accounts WHERE id = $1`, id))
 }
