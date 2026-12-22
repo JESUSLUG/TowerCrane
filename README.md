@@ -5,6 +5,8 @@ TowerCrane is an early, open-source and self-hosted project that aims to bring a
 
 The idea is to keep your OpenTofu or Terragrunt code as it is, and add a few YAML manifests that describe what TowerCrane should manage, where to apply it, in which order and when a person should say "yes". Those manifests can live next to the code (in `.towercrane/`) or in a configuration repository of their own. After a merge on the default branch, TowerCrane tries to plan only what the merge affects, checks the plan against that policy, and then applies it or waits for an approver.
 
+Many tools plan and apply from the pull request. TowerCrane explores a different path: the merge is what starts the work, and the policy lives in git as YAML instead of being spread across pipelines. It doesn't replace your CI.
+
 It is a work in progress and still changing often, so expect rough edges.
 
 ## How it works
@@ -44,35 +46,20 @@ Using any other one is an admin's emergency switch. Full reference: [docs/MANIFE
 
 ### Keep it as simple as you like
 
-**A small team** can allow everything and rely on the pull request's reviewers. This is a whole manifest for a
-Lambda:
+**Small teams**: allow everything, and let pull requests and their reviewers be the control:
 
 ```yaml
-# .towercrane/lambda.yaml
-apiVersion: towercrane.io/v1alpha1
-kind: Application
-metadata:
-  name: lambda
-spec:
-  groups: [prod]
-  source:
-    path: lambda
-  editScope:
-    all: true                    # any change to the code is allowed
-  syncPolicy:
-    apply: auto                  # what is merged is applied, deletes included
+editScope:
+  all: true                    # any change to the code is allowed
+syncPolicy:
+  apply: auto                  # what is merged is applied, deletes included
 ```
 
-Only the first apply waits for a "yes".
-
-**Or two teams can share the same Lambda.** Developers change the environment variables and the image. The
-infrastructure team changes the memory, and applies it outside TowerCrane. `editScope` says what the code may
+**Large teams**: two teams can share the same Lambda. Developers change the environment variables and the image.
+The infrastructure team changes the memory, and applies it outside TowerCrane. `editScope` says what the code may
 change; `syncPolicy` says how each planned change is applied:
 
 ```yaml
-# .towercrane/lambda.yaml (spec)
-source:
-  path: lambda
 editScope:
   rules:
     - files: ["lambda/*"]
@@ -85,28 +72,9 @@ syncPolicy:
         resources: ["aws_lambda_function.this"]
         attributes: ["environment", "image_uri"]
       apply: auto
-    - when:
-        resources: ["aws_lambda_function.this"]
-        attributes: ["memory_size"]
-      apply: reject
-    - when:
-        actions: [delete, replace]
-        resources: ["aws_lambda_function.this"]
-      apply: reject
 ```
 
-`reject` looks at the plan: what still differs between the code and the cloud. So when a developer merges a new
-variable after the infrastructure team changed the memory:
-
-| The infrastructure team | The plan has | Result |
-|---|---|---|
-| Applied and merged it | the variable | Applied |
-| Merged it, not applied yet | the variable and the memory | Blocked until they apply it and a new plan runs |
-| Applied it, not merged yet | the variable and the memory going back | Blocked until they merge it |
-
-TowerCrane doesn't notice changes made outside it: [plan again](./docs/MANIFESTS.md#planning-again) once they are
-applied. Both sides must use the same state. Keep the memory allowed in `editScope`: it compares the code with the last
-commit TowerCrane applied, so leaving the memory out would block the variable even in the first case.
+To block the memory instead of asking, see [the full example](./docs/MANIFESTS.md#example-one-lambda-two-teams).
 
 ## Features
 

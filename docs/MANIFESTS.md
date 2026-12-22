@@ -229,6 +229,50 @@ the whole plan waits for a "yes": one resource is one API call, and what is appr
 applied. The waiting message lists what needs the "yes" and, separately, what would have applied on its own,
 so you can split it into two PRs if you prefer.
 
+### Example: one Lambda, two teams
+
+Developers change the environment variables and the image. The infrastructure team changes the memory, and
+applies it outside TowerCrane, so TowerCrane must never apply it:
+
+```yaml
+# .towercrane/lambda.yaml (spec)
+source:
+  path: lambda
+editScope:
+  rules:
+    - files: ["lambda/*"]
+      blocks: ["resource.aws_lambda_function.this"]   # only the function, memory included
+syncPolicy:
+  apply: manual                                       # anything else waits for a "yes"
+  rules:
+    - when:
+        actions: [update]
+        resources: ["aws_lambda_function.this"]
+        attributes: ["environment", "image_uri"]
+      apply: auto
+    - when:
+        resources: ["aws_lambda_function.this"]
+        attributes: ["memory_size"]
+      apply: reject
+    - when:
+        actions: [delete, replace]
+        resources: ["aws_lambda_function.this"]
+      apply: reject
+```
+
+`reject` looks at the plan: what still differs between the code and the cloud. So when a developer merges a new
+variable after the infrastructure team changed the memory:
+
+| The infrastructure team | The plan has | Result |
+|---|---|---|
+| Applied and merged it | the variable | Applied |
+| Merged it, not applied yet | the variable and the memory | Blocked until they apply it and a new plan runs |
+| Applied it, not merged yet | the variable and the memory going back | Blocked until they merge it |
+
+TowerCrane doesn't notice changes made outside it: [plan again](#planning-again) once they are
+applied. Both sides must use the same state. Keep the memory allowed in `editScope`: it compares the code with the last
+commit TowerCrane applied, so leaving the memory out would block the variable even in the first case.
+
 ### Removing things: code vs. manifests
 
 The two layers mean different things, so removing them does different things:
