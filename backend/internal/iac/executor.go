@@ -37,9 +37,6 @@ type ExecutorConfig struct {
 	// Terragrunt runs the engine through Terragrunt (the working directory
 	// is a Terragrunt unit).
 	Terragrunt bool
-	// BackendConfig fills in the backend the code declares ("key=value",
-	// passed to init as -backend-config): the manifest's spec.state.
-	BackendConfig []string
 	// Log, when set, receives every command line and its output (stdout and
 	// stderr) as it runs, so the UI can show live logs.
 	Log io.Writer
@@ -61,6 +58,7 @@ type Executor struct {
 	mu          sync.Mutex
 	session     Session
 	initialized bool
+	backend     *Backend // set by Init
 }
 
 type PlanResult struct {
@@ -149,6 +147,7 @@ func (e *Executor) Close() error {
 	err := e.session.Close()
 	e.session = nil
 	e.initialized = false
+	e.backend = nil
 	return err
 }
 
@@ -184,19 +183,15 @@ func (e *Executor) init(s Session) (string, error) {
 	if e.initialized {
 		return "", nil
 	}
-	var out bytes.Buffer
-	args := []string{"init", "-input=false", "-no-color"}
-	if len(e.config.BackendConfig) > 0 {
-		// -reconfigure: the local runner's clone keeps .terraform between
-		// operations, and another group's instance may have initialized it
-		// with other settings. It never migrates state (TowerCrane refuses a
-		// changed state location before getting here).
-		args = append(args, "-reconfigure")
-		for _, kv := range e.config.BackendConfig {
-			args = append(args, "-backend-config="+kv)
-		}
+	// The local runner's clone keeps .terraform between operations, and
+	// another group's instance may have initialized it with another state.
+	// -reconfigure starts over and never migrates state: TowerCrane refuses
+	// a state that moved (see Init).
+	if s.Root() == e.config.RepoPath {
+		forgetBackend(e.localWorkDir())
 	}
-	if err := e.run(s, &out, &out, args...); err != nil {
+	var out bytes.Buffer
+	if err := e.run(s, &out, &out, "init", "-input=false", "-no-color", "-reconfigure"); err != nil {
 		return out.String(), err
 	}
 	e.initialized = true
@@ -213,7 +208,11 @@ var stateFiles = []string{"terraform.tfstate", "terraform.tfstate.backup", "terr
 // an apply or destroy, whether it succeeded or not (a failed apply may have
 // changed some resources already).
 func (e *Executor) syncState(s Session) error {
-	if err := s.SyncBack(e.workDir(s), e.localWorkDir(), stateFiles); err != nil {
+	err := s.SyncBack(e.workDir(s), e.localWorkDir(), stateFiles)
+	if err == nil {
+		err = e.syncLocalState(s)
+	}
+	if err != nil {
 		if e.config.Log != nil {
 			fmt.Fprintf(e.config.Log, "\nERROR: the local state could not be saved back to TowerCrane: %v\n", err)
 		}
@@ -254,19 +253,14 @@ func (e *Executor) targetArgs() []string {
 
 // Plan runs init and plan, and saves the plan to PlanFile on the server.
 func (e *Executor) Plan() (*PlanResult, error) {
-	if _, err := os.Stat(e.localWorkDir()); os.IsNotExist(err) {
-		return nil, fmt.Errorf("working directory does not exist: %s", e.config.WorkingDir)
+	if _, err := e.Init(); err != nil {
+		return nil, err
 	}
 	s, err := e.open()
 	if err != nil {
 		return nil, err
 	}
 	result := &PlanResult{}
-	if out, err := e.init(s); err != nil {
-		result.HasError = true
-		result.Error = fmt.Sprintf("Init failed: %s\nOutput: %s", err.Error(), out)
-		return result, nil
-	}
 
 	// -detailed-exitcode: 0 = no changes, 2 = changes.
 	hostPlan := e.config.PlanFile
@@ -314,6 +308,9 @@ func (e *Executor) ApplyPlan(planFile string) (*ApplyResult, error) {
 	if _, err := os.Stat(planFile); err != nil {
 		return nil, fmt.Errorf("saved plan not found (%v); run a new plan", err)
 	}
+	if _, err := e.Init(); err != nil {
+		return nil, err
+	}
 	s, err := e.open()
 	if err != nil {
 		return nil, err
@@ -323,10 +320,6 @@ func (e *Executor) ApplyPlan(planFile string) (*ApplyResult, error) {
 		return nil, err
 	}
 	result := &ApplyResult{}
-	if out, err := e.init(s); err != nil {
-		result.Error = fmt.Sprintf("Init failed: %s\n%s", err, out)
-		return result, nil
-	}
 	var out, stderr bytes.Buffer
 	runErr := e.run(s, &out, &stderr, "apply", "-input=false", "-no-color", "-auto-approve", inSession)
 	syncErr := e.syncState(s)
@@ -346,22 +339,14 @@ func (e *Executor) ApplyPlan(planFile string) (*ApplyResult, error) {
 
 // Destroy runs destroy.
 func (e *Executor) Destroy() (*DestroyResult, error) {
-	if _, err := os.Stat(e.localWorkDir()); os.IsNotExist(err) {
-		return nil, fmt.Errorf("working directory does not exist: %s", e.config.WorkingDir)
+	if _, err := e.Init(); err != nil {
+		return nil, err
 	}
 	s, err := e.open()
 	if err != nil {
 		return nil, err
 	}
 	result := &DestroyResult{}
-	// The local runner reuses the clone's .terraform; a sandbox starts
-	// empty and needs init first (the engines' own destroy doesn't init).
-	if s.Root() != e.config.RepoPath {
-		if out, err := e.init(s); err != nil {
-			result.Error = fmt.Sprintf("Init failed: %s\n%s", err, out)
-			return result, nil
-		}
-	}
 	var out, stderr bytes.Buffer
 	runErr := e.run(s, &out, &stderr, append([]string{"destroy", "-input=false", "-no-color", "-auto-approve"}, e.targetArgs()...)...)
 	syncErr := e.syncState(s)
@@ -451,8 +436,8 @@ func configKeys(m planModule, prefix string, out map[string][]string) {
 var moduleKeyRe = regexp.MustCompile(`\[[^\]]*\]`)
 
 // ShowPlan reads a saved plan with `tofu show -json` and returns its
-// resource changes. It needs the providers the plan was made with: in a new
-// session it runs init first.
+// resource changes. It needs the providers the plan was made with, so it
+// runs init first.
 func (e *Executor) ShowPlan(planFile string) ([]PlannedChange, error) {
 	s, err := e.open()
 	if err != nil {
@@ -462,10 +447,8 @@ func (e *Executor) ShowPlan(planFile string) ([]PlannedChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.Root() != e.config.RepoPath {
-		if out, err := e.init(s); err != nil {
-			return nil, fmt.Errorf("init before reading the plan failed: %w (%s)", err, strings.TrimSpace(out))
-		}
+	if _, err := e.Init(); err != nil {
+		return nil, err
 	}
 	var out, stderr bytes.Buffer
 	// Not copied to the live log: it is TowerCrane's own check, and the JSON is long.

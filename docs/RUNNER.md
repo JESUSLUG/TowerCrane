@@ -46,8 +46,8 @@ production) is never touched.
 **Local state.** A project on local state (`backend "local"`, as in the example repository) keeps
 `terraform.tfstate` in its working directory. After every apply or destroy, even a failed one, the
 sandbox sends back `terraform.tfstate`, its backup, `terraform.tfstate.d/` and `.terraform.lock.hcl` to
-the server's clone, which keeps them between operations. Only regular files inside the working
-directory are accepted. A remote backend (S3...) needs none of this and is the recommended setup.
+the server's clone, which keeps them between operations. A `path` set in the backend
+works too, if it is inside the repository. Only regular files are accepted. A remote backend (S3...) needs none of this and is the recommended setup.
 
 **When a command is killed**, the error says why: `out of memory: the sandbox is limited to 2GiB
 (TOWERCRANE_RUNNER_MEMORY)` or `the sandbox container was removed while the command ran`.

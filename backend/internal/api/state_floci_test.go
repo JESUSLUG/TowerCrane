@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -15,12 +16,11 @@ import (
 	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/iac"
-	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 )
 
-// End-to-end checks of spec.state with the real engine against Floci:
-// manifests -> resolveState -> init -backend-config -> plan/apply/destroy,
-// then the S3 bucket is read back.
+// End-to-end checks of where the state goes with the real engine against
+// Floci: the code's backend uses the group's variable, TowerCrane reads the
+// location after init, then the S3 bucket is read back.
 //
 //	docker compose up -d floci
 //	FLOCI_ENDPOINT=http://localhost:4566 go test ./internal/api -run Floci -v
@@ -29,12 +29,14 @@ import (
 // (runner image built, Floci on the towercrane-runner network as floci).
 // Uses terraform_data: no provider is downloaded.
 
-const flociCode = `terraform {
-  backend "s3" {}
-}
-resource "terraform_data" "x" {
-  input = "hello"
-}
+const flociResource = "resource \"terraform_data\" \"x\" {\n  input = \"hello\"\n}\n"
+
+const flociS3 = `bucket                      = "BUCKET"
+    region                      = "us-east-1"
+    use_path_style              = true
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
 `
 
 func flociEndpoint(t *testing.T) string {
@@ -44,7 +46,7 @@ func flociEndpoint(t *testing.T) string {
 		t.Skip("set FLOCI_ENDPOINT to run against Floci")
 	}
 	if os.Getenv("TOWERCRANE_TOFU_BIN") == "" {
-		if _, err := os.Stat("/usr/bin/tofu"); err != nil {
+		if _, err := exec.LookPath("tofu"); err != nil {
 			t.Skip("tofu not installed")
 		}
 	}
@@ -76,35 +78,6 @@ func bucketKeys(t *testing.T, endpoint, bucket string) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// flociProject writes the code to a repository directory and returns the
-// files TowerCrane would read (code + manifests).
-func flociProject(t *testing.T, groupState string) (string, map[string]string) {
-	t.Helper()
-	repo := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, "network/vpc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "network/vpc/main.tf"), []byte(flociCode), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	group := func(name string) string {
-		return "apiVersion: towercrane.io/v1alpha1\nkind: Group\nmetadata:\n  name: " + name +
-			"\nspec:\n  cloudAccount: floci\n" + groupState
-	}
-	return repo, map[string]string{
-		".towercrane/groups/sandbox.yaml": group("sandbox"),
-		".towercrane/groups/prod.yaml":    group("prod"),
-		".towercrane/vpc.yaml": "apiVersion: towercrane.io/v1alpha1\nkind: Application\nmetadata:\n  name: vpc\n" +
-			"spec:\n  groups: [sandbox, prod]\n  source:\n    path: network/vpc\n",
-		"network/vpc/main.tf": flociCode,
-	}
-}
-
-func flociState(bucket, extra string) string {
-	return "  state:\n    backend: s3\n" + extra + "    config:\n      bucket: " + bucket +
-		"\n      use_path_style: true\n      skip_credentials_validation: true\n      skip_requesting_account_id: true\n"
 }
 
 type flociRunner struct {
@@ -142,95 +115,78 @@ func flociRunners(t *testing.T, hostEndpoint string) []flociRunner {
 	return append(out, flociRunner{name: "docker", runner: r, endpoint: ep})
 }
 
-// flociOp runs one plan (+ apply when apply is true) of an instance, the
-// way runWith does, and returns whether the plan had changes and the log.
-func flociOp(t *testing.T, fr flociRunner, repo string, files map[string]string, instance string, apply bool) (bool, string) {
+// flociOp runs one plan (and apply) of an instance the way runWith does, and
+// returns whether the plan had changes and where its state is.
+func flociOp(t *testing.T, fr flociRunner, repo, group string, terragrunt, apply bool) (bool, string) {
 	t.Helper()
-	res := manifest.Load(files)
-	if len(res.Errors) > 0 {
-		t.Fatal(res.Errors)
-	}
-	app := res.ByName(instance)
-	setup, err := resolveState(app, res, files, "qa", "zz-test/infra", isTerragrunt(files, app))
-	if err != nil {
-		t.Fatalf("%s: %v", instance, err)
-	}
 	var log bytes.Buffer
-	for _, n := range setup.Notes {
-		log.WriteString(n + "\n")
-	}
 	planFile := filepath.Join(t.TempDir(), "plan.tfplan")
 	e := iac.NewExecutor(iac.ExecutorConfig{
-		RepoPath: repo, WorkingDir: app.Spec.Source.Path, PlanFile: planFile, BackendConfig: setup.BackendConfig,
+		RepoPath: repo, WorkingDir: "vpc", PlanFile: planFile, Terragrunt: terragrunt,
 		Env: []string{"AWS_ACCESS_KEY_ID=test", "AWS_SECRET_ACCESS_KEY=test", "AWS_REGION=us-east-1",
-			"AWS_ENDPOINT_URL=" + fr.endpoint},
+			"AWS_ENDPOINT_URL=" + fr.endpoint, "TOWERCRANE_GROUP=" + group, "TF_VAR_towercrane_group=" + group},
 		Log: &log, Runner: fr.runner, ID: fmt.Sprintf("qa-%d", time.Now().UnixNano()),
 	})
 	defer e.Close()
+	b, err := e.Init()
+	if err != nil {
+		t.Fatalf("%s %s init: %v\n%s", fr.name, group, err, log.String())
+	}
+	location, _ := stateLocation(b, "acme/infra")
 	plan, err := e.Plan()
 	if err != nil || plan.HasError {
-		t.Fatalf("%s %s plan: %v %s\n%s", fr.name, instance, err, plan.Error, log.String())
+		t.Fatalf("%s %s plan: %v\n%s", fr.name, group, err, log.String())
 	}
 	if apply && plan.HasChanges {
 		res, err := e.ApplyPlan(planFile)
 		if err != nil || res.Error != "" {
-			t.Fatalf("%s %s apply: %v %s\n%s", fr.name, instance, err, res.Error, log.String())
+			t.Fatalf("%s %s apply: %v\n%s", fr.name, group, err, log.String())
 		}
 	}
-	return plan.HasChanges, log.String()
+	return plan.HasChanges, location
 }
 
 func TestStatePerGroupWithFloci(t *testing.T) {
 	endpoint := flociEndpoint(t)
 	for _, fr := range flociRunners(t, endpoint) {
-		t.Run(fr.name, func(t *testing.T) {
-			bucket := fmt.Sprintf("tc-qa-%d", time.Now().UnixNano())
-			s3Do(t, "PUT", endpoint+"/"+bucket)
-			repo, files := flociProject(t, flociState(bucket, ""))
-
-			// Both groups run the same directory in the same clone (the local
-			// runner keeps .terraform between them: -reconfigure matters).
-			for _, inst := range []string{"vpc@sandbox", "vpc@prod"} {
-				if changed, log := flociOp(t, fr, repo, files, inst, true); !changed {
-					t.Fatalf("%s: the first plan must create the resource\n%s", inst, log)
+		for _, terragrunt := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/terragrunt=%v", fr.name, terragrunt), func(t *testing.T) {
+				bucket := fmt.Sprintf("tc-qa-%d", time.Now().UnixNano())
+				s3Do(t, "PUT", endpoint+"/"+bucket)
+				settings := strings.Replace(flociS3, "BUCKET", bucket, 1)
+				files := map[string]string{"main.tf": flociResource, "backend.tf": "variable \"towercrane_group\" {\n  type = string\n}\n" +
+					"terraform {\n  backend \"s3\" {\n    key = \"${var.towercrane_group}/vpc.tfstate\"\n    " + settings + "  }\n}\n"}
+				if terragrunt {
+					files = map[string]string{"main.tf": flociResource, "terragrunt.hcl": "remote_state {\n  backend = \"s3\"\n" +
+						"  disable_init = true\n" + // the bucket exists
+						"  generate = {\n    path = \"backend.tf\"\n    if_exists = \"overwrite\"\n  }\n" +
+						"  config = {\n    key = \"${get_env(\"TOWERCRANE_GROUP\")}/vpc.tfstate\"\n    " + settings + "  }\n}\n"}
 				}
-			}
-			want := []string{"qa/prod/vpc/terraform.tfstate", "qa/sandbox/vpc/terraform.tfstate"}
-			if got := bucketKeys(t, endpoint, bucket); strings.Join(got, ",") != strings.Join(want, ",") {
-				t.Fatalf("keys = %v, want %v", got, want)
-			}
-			// Each instance finds its own state again: nothing to change.
-			for _, inst := range []string{"vpc@sandbox", "vpc@prod", "vpc@sandbox"} {
-				if changed, log := flociOp(t, fr, repo, files, inst, false); changed {
-					t.Fatalf("%s: plan after apply must be clean (wrong state read?)\n%s", inst, log)
+				repo := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(repo, "vpc"), 0o755); err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
-	}
-}
-
-func TestSharedStateWithFloci(t *testing.T) {
-	endpoint := flociEndpoint(t)
-	for _, fr := range flociRunners(t, endpoint) {
-		t.Run(fr.name, func(t *testing.T) {
-			bucket := fmt.Sprintf("tc-qa-%d", time.Now().UnixNano())
-			s3Do(t, "PUT", endpoint+"/"+bucket)
-			state := strings.Replace(flociState(bucket, "    shared: true\n"), "      use_path_style", "      key: shared/vpc.tfstate\n      use_path_style", 1)
-			repo, files := flociProject(t, state)
-
-			if changed, _ := flociOp(t, fr, repo, files, "vpc@sandbox", true); !changed {
-				t.Fatal("sandbox: the first plan must create the resource")
-			}
-			changed, log := flociOp(t, fr, repo, files, "vpc@prod", false)
-			if changed {
-				t.Fatalf("prod shares sandbox's state on purpose: its plan must see the resource\n%s", log)
-			}
-			if !strings.Contains(log, "State shared on purpose (spec.state.shared) with vpc@sandbox") {
-				t.Fatalf("the log must say the state is shared:\n%s", log)
-			}
-			if got := bucketKeys(t, endpoint, bucket); strings.Join(got, ",") != "shared/vpc.tfstate" {
-				t.Fatalf("keys = %v", got)
-			}
-		})
+				for name, content := range files {
+					if err := os.WriteFile(filepath.Join(repo, "vpc", name), []byte(content), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The local runner keeps .terraform between both groups.
+				for _, group := range []string{"sandbox", "prod"} {
+					changed, location := flociOp(t, fr, repo, group, terragrunt, true)
+					if want := "s3 bucket=" + bucket + " key=" + group + "/vpc.tfstate"; !changed || location != want {
+						t.Fatalf("%s: changed=%v location=%q, want %q", group, changed, location, want)
+					}
+				}
+				if got := strings.Join(bucketKeys(t, endpoint, bucket), ","); got != "prod/vpc.tfstate,sandbox/vpc.tfstate" {
+					t.Fatalf("keys = %s", got)
+				}
+				for _, group := range []string{"sandbox", "prod"} {
+					if changed, _ := flociOp(t, fr, repo, group, terragrunt, false); changed {
+						t.Fatalf("%s: plan after apply must be clean (wrong state read?)", group)
+					}
+				}
+			})
+		}
 	}
 }

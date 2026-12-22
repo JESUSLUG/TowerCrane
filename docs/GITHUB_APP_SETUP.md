@@ -38,7 +38,7 @@ the organization's own settings instead.
 | Setup URL | `http://localhost:5173/integrations/github/callback` (also tick "Redirect on update") |
 | Webhook | untick **Active** (webhooks are paused, see step 2) |
 
-**Repository permissions:** Contents: *Read*; Metadata: *Read*; Commit statuses: *Read and write*; Pull requests: *Read* (*Read and write* for [comments on pull requests](#comments-on-merged-pull-requests)).
+**Repository permissions:** Contents: *Read* (*Read and write* only to [commit local states](./MANIFESTS.md#local-state-in-git)); Metadata: *Read*; Commit statuses: *Read and write*; Pull requests: *Read* (*Read and write* for [comments on pull requests](#comments-on-merged-pull-requests) and to commit local states).
 Optional: Administration: *Read*, so the repository page can also check classic branch protection (pull requests and Code Owners reviews required). Rulesets are checked without it.
 **Organization permissions:** Members: *Read*. TowerCrane uses this to check whether someone signing in belongs to the org.
 **Subscribe to events:** Push, Pull request.

@@ -6,8 +6,8 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"io"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -63,13 +63,13 @@ type OperationRequest struct {
 }
 
 type OperationResponse struct {
-	ID                   string `json:"id"`
-	RepositoryID         string `json:"repository_id"`
-	Type                 string `json:"type"`
-	Status               string `json:"status"`
-	Application          string `json:"application"`
-	Environment          string `json:"environment"`
-	WorkingDir           string `json:"working_dir"`
+	ID           string `json:"id"`
+	RepositoryID string `json:"repository_id"`
+	Type         string `json:"type"`
+	Status       string `json:"status"`
+	Application  string `json:"application"`
+	Environment  string `json:"environment"`
+	WorkingDir   string `json:"working_dir"`
 	// CommitSHA is the manifests' commit, in ConfigRepo; SourceCommitSHA the
 	// code's, in SourceRepo.
 	CommitSHA            string `json:"commit_sha,omitempty"`
@@ -353,27 +353,22 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		oh.fail(operation, "", err.Error())
 		return
 	}
-	state, err := oh.prepareState(operation, ws)
-	if err != nil {
-		oh.fail(operation, "", err.Error())
+	if err := restoreStates(ws); err != nil {
+		oh.fail(operation, "", "failed to prepare the local state: "+err.Error())
 		return
 	}
-	for _, note := range state.Notes {
-		live.WriteLine(note)
-	}
 	executor := iac.NewExecutor(iac.ExecutorConfig{
-		RepoPath:      ws.CodePath,
-		Environment:   operation.Environment,
-		WorkingDir:    operation.WorkingDir,
-		Env:           env,
-		PlanFile:      planFilePath(operation.ID),
-		Engine:        dec.App.EngineName(),
-		Terragrunt:    isTerragrunt(dec.Files, dec.App),
-		BackendConfig: state.BackendConfig,
-		Log:           live,
-		Runner:        oh.runner,
-		ID:            operation.ID,
-		DestroyPlan:   operation.Prune,
+		RepoPath:    ws.CodePath,
+		Environment: operation.Environment,
+		WorkingDir:  operation.WorkingDir,
+		Env:         env,
+		PlanFile:    planFilePath(operation.ID),
+		Engine:      dec.App.EngineName(),
+		Terragrunt:  isTerragrunt(dec.Files, dec.App),
+		Log:         live,
+		Runner:      oh.runner,
+		ID:          operation.ID,
+		DestroyPlan: operation.Prune,
 	})
 	defer executor.Close()
 	if err := executor.CheckBinaries(); err != nil {
@@ -383,6 +378,10 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 
 	switch operation.Type {
 	case "plan":
+		if err := oh.checkState(operation, ws, executor, live); err != nil {
+			oh.fail(operation, "", err.Error())
+			return
+		}
 		result, err := executor.Plan()
 		if err != nil {
 			oh.fail(operation, "", err.Error())
@@ -394,6 +393,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 			return
 		}
 		oh.operationStore.UpdatePlan(operation.ID, result.Output)
+		oh.keepState(operation, ws, live) // what an earlier operation couldn't commit
 		oh.afterPlan(operation, repo, ws, env, executor, dec, result, opts)
 
 	case "apply":
@@ -401,6 +401,10 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		// plan, then apply exactly that plan.
 		if !operation.Emergency && !dec.Allowed() {
 			oh.fail(operation, "", dec.Describe())
+			return
+		}
+		if err := oh.checkState(operation, ws, executor, live); err != nil {
+			oh.fail(operation, "", err.Error())
 			return
 		}
 		result, err := executor.Plan()
@@ -429,6 +433,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 			}
 		}
 		applied, err := executor.ApplyPlan(planFilePath(operation.ID))
+		oh.keepState(operation, ws, live)
 		removePlanFile(planFilePath(operation.ID))
 		if err != nil {
 			oh.fail(operation, "", err.Error())
@@ -453,7 +458,12 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 				return
 			}
 		}
+		if err := oh.checkState(operation, ws, executor, live); err != nil {
+			oh.fail(operation, "", err.Error())
+			return
+		}
 		result, err := executor.Destroy()
+		oh.keepState(operation, ws, live)
 		if err != nil {
 			oh.fail(operation, "", err.Error())
 			return
@@ -596,14 +606,20 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	if planCode == "" {
 		planCode = plan.CommitSHA
 	}
+	// A commit that only brings states (TowerCrane's own, see localstate.go)
+	// changes nothing of what was planned.
+	configDir := ws.CodePath
+	if !sameRepo(plan.ConfigRepo, ws.Code.FullName) && plan.ConfigRepo != "" {
+		configDir = git.WorkspacePath(plan.ConfigRepo)
+	}
 	switch {
-	case ws.ConfigSHA != plan.CommitSHA:
+	case !onlyStateChanged(configDir, plan.CommitSHA, ws.ConfigSHA):
 		removePlanFile(plan.PlanFile)
 		oh.fail(apply, "", fmt.Sprintf(
 			"The manifests' default branch moved on since this plan (plan: %s, now: %s). Run a new plan and confirm that one.",
 			short(plan.CommitSHA), short(ws.ConfigSHA)))
 		return
-	case ws.CodeSHA != planCode:
+	case !onlyStateChanged(ws.CodePath, planCode, ws.CodeSHA):
 		removePlanFile(plan.PlanFile)
 		oh.fail(apply, "", fmt.Sprintf(
 			"%s's default branch moved on since this plan (plan: %s, now: %s). Run a new plan and confirm that one.",
@@ -613,21 +629,21 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 
 	app := ws.App
 	apply.Emergency = plan.Emergency
-	state, err := oh.prepareState(apply, ws)
-	if err != nil {
+	if err := restoreStates(ws); err != nil {
+		oh.fail(apply, "", "failed to prepare the local state: "+err.Error())
+		return
+	}
+	executor := iac.NewExecutor(iac.ExecutorConfig{
+		RepoPath: ws.CodePath, Environment: apply.Environment, WorkingDir: apply.WorkingDir, Env: env,
+		Engine: app.EngineName(), Terragrunt: isTerragrunt(ws.Files, app),
+		Log: live, Runner: oh.runner, ID: apply.ID,
+	})
+	defer executor.Close()
+	if err := oh.checkState(apply, ws, executor, live); err != nil {
 		removePlanFile(plan.PlanFile)
 		oh.fail(apply, "", err.Error())
 		return
 	}
-	for _, note := range state.Notes {
-		live.WriteLine(note)
-	}
-	executor := iac.NewExecutor(iac.ExecutorConfig{
-		RepoPath: ws.CodePath, Environment: apply.Environment, WorkingDir: apply.WorkingDir, Env: env,
-		Engine: app.EngineName(), Terragrunt: isTerragrunt(ws.Files, app), BackendConfig: state.BackendConfig,
-		Log: live, Runner: oh.runner, ID: apply.ID,
-	})
-	defer executor.Close()
 	if !plan.Emergency {
 		dec, err := oh.evaluateApp(plan.RepositoryID, ws)
 		if err != nil {
@@ -658,6 +674,7 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 		return
 	}
 	result, err := executor.ApplyPlan(plan.PlanFile)
+	oh.keepState(apply, ws, live)
 	if err != nil {
 		oh.fail(apply, "", err.Error())
 		return
@@ -785,11 +802,12 @@ func (oh *OperationHandler) tofuEnv(repo *models.Repository, app *manifest.Appli
 	if override != nil && live != nil {
 		live.WriteLine(overrideNote(override))
 	}
-	// Facts code can use, e.g. Terragrunt keying its state by group:
-	// get_env("TOWERCRANE_GROUP", "default").
+	// Facts code can use, e.g. to keep one state per group: Terragrunt with
+	// get_env("TOWERCRANE_GROUP", "default"), OpenTofu with
+	// var.towercrane_group (ignored when the code doesn't declare it).
 	env = append(env, "TOWERCRANE_APPLICATION="+app.App, "TOWERCRANE_INSTANCE="+app.Metadata.Name)
 	if app.Group != "" { // unset (not empty) without groups, so get_env defaults apply
-		env = append(env, "TOWERCRANE_GROUP="+app.Group)
+		env = append(env, "TOWERCRANE_GROUP="+app.Group, "TF_VAR_"+manifest.GroupVariable+"="+app.Group)
 	}
 	if acct != nil {
 		env = append(env, "TOWERCRANE_CLOUD_ACCOUNT="+acct.Name)

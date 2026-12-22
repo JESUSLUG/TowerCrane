@@ -11,9 +11,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
-	"github.com/JESUSLUG/TowerCrane/backend/internal/git"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
 	"github.com/gin-gonic/gin"
@@ -273,14 +273,27 @@ func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string,
 	}
 }
 
-// claimCommit records sha as handled; false means someone already did.
+// claimCommit records sha as handled; false means someone already did, or
+// that it only brings states since the previous one (TowerCrane's own
+// commits, see localstate.go): there is nothing to plan.
 func (h *WebhookHandler) claimCommit(repo *models.Repository, sha string) (bool, error) {
 	if sha == "" {
 		return true, nil
 	}
-	claimed, err := h.repoStore.ClaimCommit(repo.ID, sha)
+	claimed, previous, err := h.repoStore.ClaimCommit(repo.ID, sha)
 	if err != nil {
 		log.Printf("failed to record commit %s for %s: %v", sha, repo.FullName, err)
+	}
+	if claimed && previous != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		files, err := h.changedFiles(ctx, repo, previous, sha)
+		if err == nil && len(files) > 0 && len(withoutState(files)) == 0 {
+			if _, err := h.snapshots.readSnapshot(ctx, h.gh, repo, sha); err != nil {
+				log.Printf("webhook: %s: %v", repo.FullName, err)
+			}
+			return false, nil
+		}
 	}
 	return claimed, err
 }
@@ -413,27 +426,36 @@ func (h *WebhookHandler) compareFunc(ctx context.Context, project *models.Reposi
 			repo, r.err = h.repoStore.GetRepositoryByFullName(repoName)
 		}
 		if r.err == nil {
-			var client *git.GitHubClient
-			if client, r.err = h.gh.Client(ctx, repo); r.err == nil {
-				comp, _, err := client.Raw().Repositories.CompareCommits(ctx, repo.Owner, repo.Name, base, head, &github.ListOptions{PerPage: 100})
-				switch {
-				case err != nil:
-					r.err = err
-				case len(comp.Files) >= 300: // GitHub's limit: the list may be incomplete
-					r.err = fmt.Errorf("more than 300 files changed")
-				default:
-					for _, f := range comp.Files {
-						r.files = append(r.files, f.GetFilename())
-						if prev := f.GetPreviousFilename(); prev != "" {
-							r.files = append(r.files, prev) // renames touch both paths
-						}
-					}
-				}
-			}
+			r.files, r.err = h.changedFiles(ctx, repo, base, head)
+			r.files = withoutState(r.files)
 		}
 		cache[key] = r
 		return r.files, r.err
 	}
+}
+
+// changedFiles lists the files changed between two commits, both paths of a
+// rename included.
+func (h *WebhookHandler) changedFiles(ctx context.Context, repo *models.Repository, base, head string) ([]string, error) {
+	client, err := h.gh.Client(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	comp, _, err := client.Raw().Repositories.CompareCommits(ctx, repo.Owner, repo.Name, base, head, &github.ListOptions{PerPage: 100})
+	if err != nil {
+		return nil, err
+	}
+	if len(comp.Files) >= 300 { // GitHub's limit: the list may be incomplete
+		return nil, fmt.Errorf("more than 300 files changed")
+	}
+	var files []string
+	for _, f := range comp.Files {
+		files = append(files, f.GetFilename())
+		if prev := f.GetPreviousFilename(); prev != "" {
+			files = append(files, prev)
+		}
+	}
+	return files, nil
 }
 
 func webhookSecretConfigured() bool { return os.Getenv("GITHUB_WEBHOOK_SECRET") != "" }

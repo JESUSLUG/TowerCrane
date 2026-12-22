@@ -44,8 +44,8 @@
 //
 // An Application lists its groups (spec.groups, or spec.group for one).
 // TowerCrane runs one instance per group, named <app>@<group>: same code,
-// the group's cloud account, its own state (the Group's spec.state, or
-// TOWERCRANE_GROUP for Terragrunt's remote_state), dependsOn resolved inside the same group ("vpc") or
+// the group's cloud account, its own state (the code keys it by group, see
+// GroupVariable), dependsOn resolved inside the same group ("vpc") or
 // naming another group's instance ("vpc@general"). The same name may be
 // used by different manifests in different groups (sandbox/ecr, prod/ecr).
 //
@@ -134,9 +134,6 @@ type Application struct {
 	// CloudAccount is the cloud account the instance runs with: its
 	// group's, or spec.destination.cloudAccount without groups.
 	CloudAccount string `yaml:"-" json:"cloudAccount,omitempty"`
-	// State is where the instance keeps its state: spec.state, or its
-	// group's. Nil: wherever the code says (see State).
-	State *State `yaml:"-" json:"state,omitempty"`
 	// ProjectFile is the Project manifest, when the engine comes from it
 	// ("" when the Application sets its own, or there is no Project).
 	ProjectFile string `yaml:"-" json:"projectFile,omitempty"`
@@ -182,8 +179,6 @@ type GroupSpec struct {
 	After       []string          `yaml:"after" json:"after,omitempty"`
 	Description string            `yaml:"description" json:"description,omitempty"`
 	Labels      map[string]string `yaml:"labels" json:"labels,omitempty"`
-	// State is where the group's instances keep their state (see State).
-	State *State `yaml:"state" json:"state,omitempty"`
 }
 
 type Metadata struct {
@@ -197,16 +192,14 @@ type Spec struct {
 	Groups []string `yaml:"groups" json:"groups,omitempty"`
 	// Lifecycle "job": the Application is ephemeral, applied and destroyed
 	// by its Job (kind: Job), never by a rollout.
-	Lifecycle   string      `yaml:"lifecycle" json:"lifecycle,omitempty"`
-	Source      Source      `yaml:"source" json:"source"`
-	Destination Destination `yaml:"destination" json:"destination"`
-	// State overrides the group's spec.state (see State).
-	State      *State            `yaml:"state" json:"state,omitempty"`
-	SyncPolicy SyncPolicy        `yaml:"syncPolicy" json:"syncPolicy"`
-	EditScope  EditScope         `yaml:"editScope" json:"editScope"`
-	Variables  map[string]any    `yaml:"variables" json:"variables,omitempty"`
-	Display    Display           `yaml:"display" json:"display"`
-	Labels     map[string]string `yaml:"labels" json:"labels,omitempty"`
+	Lifecycle   string            `yaml:"lifecycle" json:"lifecycle,omitempty"`
+	Source      Source            `yaml:"source" json:"source"`
+	Destination Destination       `yaml:"destination" json:"destination"`
+	SyncPolicy  SyncPolicy        `yaml:"syncPolicy" json:"syncPolicy"`
+	EditScope   EditScope         `yaml:"editScope" json:"editScope"`
+	Variables   map[string]any    `yaml:"variables" json:"variables,omitempty"`
+	Display     Display           `yaml:"display" json:"display"`
+	Labels      map[string]string `yaml:"labels" json:"labels,omitempty"`
 }
 
 type Source struct {
@@ -786,9 +779,6 @@ func ParseGroup(file string, content []byte) (*Group, error) {
 		}
 		seen[a] = true
 	}
-	if err := g.Spec.State.validate("spec.state"); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
-	}
 	return &g, nil
 }
 
@@ -868,9 +858,6 @@ func (a *Application) validate() error {
 		return errors.New("spec.source.path must be a directory inside the repository")
 	}
 	a.Spec.Source.Path = p
-	if err := a.Spec.State.validate("spec.state"); err != nil {
-		return err
-	}
 
 	seenDeps := map[string]bool{}
 	for _, d := range a.Spec.SyncPolicy.DependsOn {
@@ -957,6 +944,9 @@ func (a *Application) validate() error {
 	for name, v := range a.Spec.Variables {
 		if !varNameRe.MatchString(name) {
 			return fmt.Errorf("spec.variables: invalid variable name %q", name)
+		}
+		if name == GroupVariable {
+			return fmt.Errorf("spec.variables.%s is set by TowerCrane (the instance's group)", name)
 		}
 		if _, err := VariableValue(v); err != nil {
 			return fmt.Errorf("spec.variables.%s: %w", name, err)
@@ -1176,7 +1166,6 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 	}
 	res.checkGroups()
 	res.expand(apps)
-	res.checkStates()
 	res.checkDependencies()
 	res.addPromotion()
 	res.checkDiagrams()
@@ -1385,7 +1374,6 @@ func (r *LoadResult) expand(apps []*Application) {
 		if len(a.Spec.Groups) == 0 {
 			a.App = name
 			a.CloudAccount = a.Spec.Destination.CloudAccount
-			a.State = a.Spec.State
 			for _, d := range a.Spec.SyncPolicy.DependsOn {
 				if !strings.Contains(d, "@") && len(grouped[d]) > 0 {
 					r.Errors = append(r.Errors, fmt.Errorf("%s: dependsOn %q: it is in groups; name the instance, e.g. %s", a.File, d, InstanceName(d, firstKey(grouped[d]))))
@@ -1411,7 +1399,6 @@ func (r *LoadResult) expand(apps []*Application) {
 			inst.Group = gname
 			inst.GroupFile = g.File
 			inst.CloudAccount = g.Spec.CloudAccount
-			inst.State = effectiveState(a.Spec.State, g.Spec.State)
 			sum := sha256.Sum256([]byte(a.Hash + "\n" + g.Hash))
 			inst.Hash = "sha256:" + hex.EncodeToString(sum[:])
 			// dependsOn inside the same group; an Application without

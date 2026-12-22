@@ -187,3 +187,8 @@ func runGit(dir, token string, args ...string) error {
 	return nil
 }
 
+// IsTracked reports whether a file of the clone is committed (or staged).
+func IsTracked(dir, file string) (bool, error) {
+	out, err := gitOutput(dir, "ls-files", "--", ":(literal)"+file)
+	return strings.TrimSpace(out) != "", err
+}

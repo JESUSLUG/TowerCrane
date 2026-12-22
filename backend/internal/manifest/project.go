@@ -50,6 +50,9 @@ type ProjectSpec struct {
 	// Engine is the engine of the Applications that don't set their own
 	// (spec.source.engine). Empty: opentofu.
 	Engine string `yaml:"engine" json:"engine,omitempty"`
+	// CommitLocalState makes TowerCrane commit the local states of the
+	// project's Applications, through a pull request it merges.
+	CommitLocalState bool `yaml:"commitLocalState" json:"commitLocalState,omitempty"`
 }
 
 // Layout is the manifests folder the Project manifest defines: its own

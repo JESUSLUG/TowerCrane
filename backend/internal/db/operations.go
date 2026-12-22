@@ -25,9 +25,9 @@ type Operation struct {
 	// in operations older than this field; ConfigRepo is CommitSHA's.
 	SourceRepo string `json:"source_repo,omitempty"`
 	ConfigRepo string `json:"config_repo,omitempty"`
-	Plan         string `json:"plan,omitempty"`       // tofu plan output
-	Log          string `json:"log"`                  // operation log
-	Error        string `json:"error,omitempty"`      // error message if failed
+	Plan       string `json:"plan,omitempty"`  // tofu plan output
+	Log        string `json:"log"`             // operation log
+	Error      string `json:"error,omitempty"` // error message if failed
 
 	// Emergency marks an admin "break glass" operation that skipped the
 	// TowerCrane policy.
@@ -43,9 +43,10 @@ type Operation struct {
 	PlanSHA256 string `json:"-"`
 	// Applies created from a confirmed plan point back to it.
 	SourcePlanID string `json:"source_plan_id,omitempty"`
-	// StateLocation is where the operation's state was (manifest.State
-	// Location, or "code:<backend>" / "local" without spec.state), so
-	// TowerCrane notices when an Application's state moves.
+	// StateLocation is where the operation's state was, read after init
+	// ("s3 bucket=... key=..."; "local" or "code:<backend>" in older
+	// versions), so TowerCrane notices when an Application's state moves or
+	// two of them share one.
 	StateLocation string `json:"state_location,omitempty"`
 	// Prune marks the plan (and its destroy) of an Application whose code
 	// was deleted: it runs with the current manifest and the code of its
@@ -255,6 +256,31 @@ func (os *OperationStore) UpdateCommit(id, sha string) error {
 func (os *OperationStore) SetStateLocation(id, location string) error {
 	_, err := os.db.Exec(`UPDATE operations SET state_location = $1 WHERE id = $2`, location, id)
 	return err
+}
+
+// ListStateLocations returns, by Application, the state each one's latest
+// finished apply or destroy used. A failed one counts (it may have changed
+// something); after a successful destroy the state is free.
+func (os *OperationStore) ListStateLocations(repositoryID string) (map[string]string, error) {
+	rows, err := os.db.Query(`SELECT application, state_location FROM (
+			SELECT DISTINCT ON (application) application, state_location, type, status FROM operations
+			WHERE repository_id = $1 AND COALESCE(application, '') <> '' AND type IN ('apply', 'destroy')
+				AND status IN ('success', 'failed') AND COALESCE(state_location, '') <> ''
+			ORDER BY application, COALESCE(completed_at, created_at) DESC
+		) last WHERE NOT (type = 'destroy' AND status = 'success')`, repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var app, location string
+		if err := rows.Scan(&app, &location); err != nil {
+			return nil, err
+		}
+		out[app] = location
+	}
+	return out, rows.Err()
 }
 
 // UpdateSourceCommit records the commit of the Application's code and the

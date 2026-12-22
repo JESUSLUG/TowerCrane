@@ -178,11 +178,28 @@ func TestDockerTimeoutEndsTheSandbox(t *testing.T) {
 // Local state must survive the sandbox: apply in one, then a plan in a new
 // one sees no changes; destroy empties it.
 func TestDockerLocalStateSurvivesTheSandbox(t *testing.T) {
+	t.Run("default", func(t *testing.T) { localStateSurvives(t, "backend.tf", "", "terraform.tfstate") })
+	t.Run("one per group", func(t *testing.T) {
+		localStateSurvives(t, "backend.tf", "variable \"towercrane_group\" {\n  type = string\n}\nterraform {\n  backend \"local\" {\n"+
+			"    path = \"states/${var.towercrane_group}/terraform.tfstate\"\n  }\n}\n", "states/prod/terraform.tfstate")
+	})
+	// It runs in the cache folder: the state must land next to the unit.
+	t.Run("terragrunt", func(t *testing.T) {
+		localStateSurvives(t, "terragrunt.hcl", "terraform {\n  source = \".\"\n}\nremote_state {\n  backend = \"local\"\n"+
+			"  generate = {\n    path = \"backend.tf\"\n    if_exists = \"overwrite_terragrunt\"\n  }\n"+
+			"  config = {\n    path = \"${get_terragrunt_dir()}/terraform.tfstate\"\n  }\n}\n", "terraform.tfstate")
+	})
+}
+
+func localStateSurvives(t *testing.T, file, content, stateFile string) {
 	r := dockerRunner(t)
 	repo := sandboxRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "env", file), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	planFile := filepath.Join(t.TempDir(), "op.tfplan")
 	cfg := func(id string) ExecutorConfig {
-		return ExecutorConfig{RepoPath: repo, WorkingDir: "env", PlanFile: planFile, Runner: r, ID: id}
+		return ExecutorConfig{RepoPath: repo, WorkingDir: "env", PlanFile: planFile, Runner: r, ID: id, Terragrunt: file == "terragrunt.hcl", Env: []string{"TF_VAR_towercrane_group=prod"}}
 	}
 
 	plan := NewExecutor(cfg("state-plan"))
@@ -195,7 +212,7 @@ func TestDockerLocalStateSurvivesTheSandbox(t *testing.T) {
 		t.Fatalf("apply: %v %+v", err, res)
 	}
 	apply.Close()
-	state, err := os.ReadFile(filepath.Join(repo, "env", "terraform.tfstate"))
+	state, err := os.ReadFile(filepath.Join(repo, "env", stateFile))
 	if err != nil || !strings.Contains(string(state), "terraform_data") {
 		t.Fatalf("the state did not come back to the server's clone: %v", err)
 	}
@@ -215,7 +232,7 @@ func TestDockerLocalStateSurvivesTheSandbox(t *testing.T) {
 	if res, err := destroy.Destroy(); err != nil || res.Error != "" {
 		t.Fatalf("destroy: %v %+v", err, res)
 	}
-	state, _ = os.ReadFile(filepath.Join(repo, "env", "terraform.tfstate"))
+	state, _ = os.ReadFile(filepath.Join(repo, "env", stateFile))
 	if strings.Contains(string(state), `"type": "terraform_data"`) {
 		t.Fatal("destroy must leave an empty state on the server")
 	}
