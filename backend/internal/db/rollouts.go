@@ -300,6 +300,24 @@ func (s *RolloutStore) FindByPlan(planOpID string) (rolloutID, application strin
 	return
 }
 
+// Running lists the rollouts that haven't ended.
+func (s *RolloutStore) Running() ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM rollouts WHERE status = 'running' ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // SetStatus updates a rollout's own status.
 func (s *RolloutStore) SetStatus(id, status string) error {
 	_, err := s.db.Exec(`UPDATE rollouts SET status = $1, updated_at = $2 WHERE id = $3`, status, time.Now(), id)

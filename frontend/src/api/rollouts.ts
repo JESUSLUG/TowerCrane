@@ -52,6 +52,8 @@ export interface Rollout {
   created_at: string
   updated_at: string
   items: RolloutItem[]
+  /** Applications left out because this user has no permission on them. */
+  hidden_items?: number
 }
 
 export const rolloutAPI = {

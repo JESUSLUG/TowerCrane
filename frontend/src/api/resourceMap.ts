@@ -139,6 +139,8 @@ export interface ResourceMap {
   nodes: MapNode[] | null
   edges: MapEdge[] | null
   branch: string
+  /** This user only sees part of the project. */
+  partial?: boolean
 }
 
 function authHeaders() {

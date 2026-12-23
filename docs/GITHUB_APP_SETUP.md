@@ -18,7 +18,10 @@ TowerCrane-Example repository against [Floci](https://floci.io), a local AWS emu
 From then on, there is no open registration. People join by:
 - signing in with GitHub as a member of an organization where the TowerCrane GitHub App is installed (or as
   the owner of a personal account it is installed on), or
-- accepting an invitation from **Team → Invitations**.
+- accepting an invitation from **Team → Invitations**, which already says their role and where it applies.
+
+Someone who signs in with GitHub sees nothing until they, or one of their GitHub teams, have a role: see
+[Roles](./MANIFESTS.md#roles).
 
 ## 2. Webhooks (paused, skip this step)
 
@@ -30,7 +33,9 @@ Leave the GitHub App's webhook inactive and `GITHUB_WEBHOOK_SECRET` empty. The e
 ## 3. Create the GitHub App
 
 GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**. For an organization, create it under
-the organization's own settings instead.
+the organization's own settings instead. To install the same app in more than one account, choose **Any account** in
+"Where can this GitHub App be installed?": a private app only installs where it was created
+(an existing one: its settings → **Advanced → Make public**). Installations count only when a TowerCrane admin adds them.
 
 | Field | Value |
 |---|---|
@@ -73,7 +78,8 @@ Restart the backend.
 1. In TowerCrane go to **Integrations → GitHub → Connect organization or repos**.
 2. On GitHub, pick the org or account. Then choose **All repositories** or **Only select repositories**.
    Selecting repositories is how you connect specific repos.
-3. GitHub sends you back to TowerCrane, which registers the installation.
+3. GitHub sends you back to TowerCrane, which asks before connecting the account. Connect only the ones you know:
+   anyone can install a public app.
 4. **Repositories → Connect new** now lists every repo the app can see. Connect your project's repositories:
    the one with `project.yaml` (configuration) and its code repositories. The project appears in **Projects**
    on its own.
@@ -82,8 +88,8 @@ To change which repos the app can see later, use **Change repos** next to the in
 **Settings → Applications → Installed GitHub Apps → your app → Configure → Repository access**. Only the
 installation's owner can change it (a CLI token can't).
 
-Teams: TowerCrane gives roles to GitHub teams under **Team → GitHub team mappings** (for example
-`acme/infra-admins → admin`). Repository access is chosen per installation on GitHub, not per team.
+Teams: each project gives roles to teams of the organizations where the app is installed, in its `project.yaml`: see
+[Roles](./MANIFESTS.md#github-teams). Repository access is chosen per installation on GitHub, not per team.
 
 ## 5. Require the policy check on PRs
 

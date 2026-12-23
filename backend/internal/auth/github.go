@@ -1,11 +1,11 @@
 package auth
 
 import (
-	"strings"
 	"context"
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 
 	ghapi "github.com/google/go-github/v56/github"
 	"golang.org/x/oauth2"

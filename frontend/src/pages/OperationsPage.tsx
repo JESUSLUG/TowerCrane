@@ -24,7 +24,7 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { commitItems } from '../components/ui/CommitRef';
 import { MetaLine } from '../components/ui/MetaLine';
 import { cn } from '../lib/utils';
-import { atLeast } from '../lib/roles';
+import { atLeast, can, canSomewhere } from '../lib/roles';
 import { operationStatus } from '../lib/status';
 import { useAuth } from '../hooks/useAuth';
 import { apiError } from '../api/admin';
@@ -38,7 +38,8 @@ export function OperationsPage() {
   const repositoryId = repo_id ?? '';
   const { operations, addOperation, updateOperation } = useOperationStore();
   const { user } = useAuth();
-  const canApply = atLeast(user?.role, 'approver');
+  const canPlan = canSomewhere(user, 'member', repositoryId);
+  const canApply = (app: string) => can(user, 'approver', repositoryId, app);
   const isAdmin = atLeast(user?.role, 'admin');
 
   const [applications, setApplications] = useState<MapApplication[]>([]);
@@ -116,40 +117,43 @@ export function OperationsPage() {
         }}
       />
 
-      <RunOperationCard
-        repoId={repositoryId}
-        appName={appName}
-        canApply={canApply}
-        isAdmin={isAdmin}
-        onStarted={addOperation}
-      >
-        <Field
-          label="Application"
-          hint={
-            selectedApp && (
-              <>
-                Defined in <code className="font-mono">{selectedApp.file}</code>
-                {selectedApp.cloud_account && (
-                  <>
-                    {' '}
-                    · cloud account <code className="font-mono">{selectedApp.cloud_account}</code>
-                  </>
-                )}
-              </>
-            )
-          }
+      {canPlan && (
+        <RunOperationCard
+          repoId={repositoryId}
+          appName={appName}
+          canPlan={can(user, 'member', repositoryId, appName)}
+          canApply={canApply(appName)}
+          isAdmin={isAdmin}
+          onStarted={addOperation}
         >
-          <Select value={appName} onChange={(e) => setAppName(e.target.value)}>
-            {applications.length === 0 && <option value="">No Applications in the manifests</option>}
-            {applications.map((app) => (
-              <option key={app.name} value={app.name}>
-                {app.app}
-                {app.group ? ` [${app.group}]` : ''} — {app.path} ({app.apply})
-              </option>
-            ))}
-          </Select>
-        </Field>
-      </RunOperationCard>
+          <Field
+            label="Application"
+            hint={
+              selectedApp && (
+                <>
+                  Defined in <code className="font-mono">{selectedApp.file}</code>
+                  {selectedApp.cloud_account && (
+                    <>
+                      {' '}
+                      · cloud account <code className="font-mono">{selectedApp.cloud_account}</code>
+                    </>
+                  )}
+                </>
+              )
+            }
+          >
+            <Select value={appName} onChange={(e) => setAppName(e.target.value)}>
+              {applications.length === 0 && <option value="">No Applications in the manifests</option>}
+              {applications.map((app) => (
+                <option key={app.name} value={app.name}>
+                  {app.app}
+                  {app.group ? ` [${app.group}]` : ''} — {app.path} ({app.apply})
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </RunOperationCard>
+      )}
 
       <Card>
         <CardHeader>
@@ -160,7 +164,7 @@ export function OperationsPage() {
             <EmptyState
               icon={History}
               title="No operations yet"
-              description="Merged changes are planned automatically; you can also run a plan above."
+              description={`Merged changes are planned automatically${canPlan ? '; you can also run a plan above' : ''}.`}
             />
           ) : (
             <div className="space-y-2">

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/go-github/v56/github"
 	"golang.org/x/oauth2"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/git"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
@@ -267,6 +268,31 @@ func (h *RepositoryHandler) ConnectRepository(c *gin.Context) {
 	})
 }
 
+// visibleRepositories are the ones of the projects someone sees (nil: all of
+// them): the configuration repository, and the code ones with a permission
+// on the whole project.
+func (h *RepositoryHandler) visibleRepositories(access auth.Access) (map[string]bool, error) {
+	if access.CanProject(auth.RoleReadOnly, "") {
+		return nil, nil
+	}
+	projects, err := h.projects.List()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, p := range projects {
+		if access.CanSomewhere(auth.RoleReadOnly, p.ID) {
+			out[p.ID] = true
+		}
+		if access.CanProject(auth.RoleReadOnly, p.ID) {
+			for _, s := range p.Sources {
+				out[s.ID] = true
+			}
+		}
+	}
+	return out, nil
+}
+
 func (h *RepositoryHandler) ListConnectedRepositories(c *gin.Context) {
 	repos, err := h.repoStore.ListRepositories()
 	if err != nil {
@@ -282,10 +308,18 @@ func (h *RepositoryHandler) ListConnectedRepositories(c *gin.Context) {
 		return
 	}
 
+	visible, err := h.visibleRepositories(accessFrom(c))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list repositories"})
+		return
+	}
 	results := []RepositoryResponse{}
 	for _, repo := range repos {
+		if visible != nil && !visible[repo.ID] {
+			continue
+		}
 		ids := attached[repo.ID]
-		if ids == nil {
+		if ids == nil || !accessFrom(c).CanProject(auth.RoleReadOnly, repo.ID) {
 			ids = []string{}
 		}
 		results = append(results, RepositoryResponse{

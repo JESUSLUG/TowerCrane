@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/git"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
 	"github.com/gin-gonic/gin"
@@ -368,7 +369,7 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, c
 
 	var reasons map[string]planReason // nil: plan everything
 	if !planAll {
-		reasons = affectedApps(inputs, project.FullName, configHead, h.compareFunc(ctx, project))
+		reasons = affectedApps(inputs, project.FullName, configHead, h.compareFunc(ctx, project), h.engineFunc(ctx, project))
 		for _, in := range inputs {
 			if why := reasons[in.App.Metadata.Name]; why != "" {
 				log.Printf("rollout: %s %s: planning %s (%s)", project.FullName, short(configHead), in.App.Metadata.Name, why)
@@ -431,6 +432,31 @@ func (h *WebhookHandler) compareFunc(ctx context.Context, project *models.Reposi
 		}
 		cache[key] = r
 		return r.files, r.err
+	}
+}
+
+// engineFunc reads the engine of a project's manifest at an older commit
+// (one call per commit, cached for the rollout).
+func (h *WebhookHandler) engineFunc(ctx context.Context, project *models.Repository) engineFunc {
+	type result struct {
+		engine string
+		err    error
+	}
+	cache := map[string]result{}
+	return func(file, sha string) (string, error) {
+		key := file + " " + sha
+		r, ok := cache[key]
+		if !ok {
+			var client *git.GitHubClient
+			var content string
+			if client, r.err = h.gh.Client(ctx, project); r.err == nil {
+				if content, r.err = client.GetFileContent(ctx, project.Owner, project.Name, sha, file); r.err == nil {
+					r.engine, r.err = manifest.ProjectEngine(content)
+				}
+			}
+			cache[key] = r
+		}
+		return r.engine, r.err
 	}
 }
 

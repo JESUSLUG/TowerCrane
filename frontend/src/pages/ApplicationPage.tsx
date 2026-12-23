@@ -26,7 +26,7 @@ import { useResourceMap } from '../hooks/useResourceMap'
 import { useAuth } from '../hooks/useAuth'
 import { operationAPI } from '../api/operations'
 import type { Operation } from '../store/operationStore'
-import { atLeast } from '../lib/roles'
+import { atLeast, can } from '../lib/roles'
 import { useTabParam } from '../hooks/useTabParam'
 import { operationStatus, syncStatus } from '../lib/status'
 
@@ -40,7 +40,8 @@ const TABS = ['logs', 'operations', 'manifest'] as const
 export function ApplicationPage() {
   const { repo_id = '', app_name = '' } = useParams<{ repo_id: string; app_name: string }>()
   const { user } = useAuth()
-  const canApply = atLeast(user?.role, 'approver')
+  const canPlan = can(user, 'member', repo_id, app_name)
+  const canApply = can(user, 'approver', repo_id, app_name)
   const isAdmin = atLeast(user?.role, 'admin')
   // The whole repository's map: shared (cached) with the repository and group pages.
   const { map, error: mapError, refreshing, loading, reload: reloadMap } = useResourceMap(repo_id)
@@ -152,7 +153,7 @@ export function ApplicationPage() {
           {/* A plan waiting for a yes comes first. */}
           <AwaitingYesCard
             plans={awaiting}
-            canApply={canApply}
+            canApply={() => canApply}
             isAdmin={isAdmin}
             onChanged={(created) => (created ? started(created) : loadOps())}
           />
@@ -194,15 +195,18 @@ export function ApplicationPage() {
 
           {tab === 'operations' && (
             <>
-              <RunOperationCard
-                repoId={repo_id}
-                appName={app.name}
-                canApply={canApply}
-                isAdmin={isAdmin}
-                onStarted={started}
-              />
+              {canPlan && (
+                <RunOperationCard
+                  repoId={repo_id}
+                  appName={app.name}
+                  canPlan={canPlan}
+                  canApply={canApply}
+                  isAdmin={isAdmin}
+                  onStarted={started}
+                />
+              )}
               {ops.length === 0 ? (
-                <EmptyState icon={History} title="No operations yet" description="Merged changes are planned automatically; you can also run a plan above." />
+                <EmptyState icon={History} title="No operations yet" description={`Merged changes are planned automatically${canPlan ? '; you can also run a plan above' : ''}.`} />
               ) : (
                 <Card>
                   <ul className="divide-y divide-line">

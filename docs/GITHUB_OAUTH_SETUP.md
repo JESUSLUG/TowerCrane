@@ -36,6 +36,11 @@ Membership is checked through the GitHub App's installations, so the App needs t
 organization permission ([GITHUB_APP_SETUP.md](./GITHUB_APP_SETUP.md)). `GITHUB_ORG` is a legacy setting:
 if set, members of that organization can also sign in.
 
+If the organization restricts third-party apps (**Organization settings → Third-party Access → OAuth app policy**), an
+owner must approve this OAuth App. Until then GitHub hides the organization's teams, and their
+[roles](./MANIFESTS.md#github-teams) don't apply. Each person can check it in **GitHub → Settings → Applications →
+Authorized OAuth Apps → TowerCrane → Organization access**, and then signs in again.
+
 ## Development Workflow
 
 ### Start the application

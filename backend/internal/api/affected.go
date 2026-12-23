@@ -12,14 +12,19 @@ import (
 // compared with where it last ended well (applied, no changes or
 // unchanged): the manifests' commit and its code's commit (the same
 // repository, or its spec.source.repo). It is planned when its manifest or
-// Group changed, or the Project manifest it takes its engine from, when any of its code changed (directories, modules,
-// Terragrunt includes such as root.hcl), when it never ended well, or when
-// an Application it depends on is planned (its inputs may change). The rest
-// is "unchanged".
+// Group changed, when the engine it takes from the Project manifest did (the
+// rest of that manifest, such as spec.access, changes no plan), when any of
+// its code changed (directories, modules, Terragrunt includes such as
+// root.hcl), when it never ended well, or when an Application it depends on
+// is planned (its inputs may change). The rest is "unchanged".
 
 // changesFunc returns the files changed in a repository between two
 // commits, or an error (then the Application is planned, to be safe).
 type changesFunc func(repo, base, head string) ([]string, error)
+
+// engineFunc returns the engine a Project manifest set at a commit, or an
+// error (then the Application is planned, to be safe).
+type engineFunc func(file, sha string) (string, error)
 
 // planReason says why an Application is planned; "" means unchanged.
 type planReason = string
@@ -34,7 +39,7 @@ type appInputs struct {
 }
 
 // affectedApps decides, for every Application, whether the rollout plans it.
-func affectedApps(inputs []appInputs, configRepo, configHead string, changes changesFunc) map[string]planReason {
+func affectedApps(inputs []appInputs, configRepo, configHead string, changes changesFunc, engineAt engineFunc) map[string]planReason {
 	reasons := map[string]planReason{}
 	for _, in := range inputs {
 		name := in.App.Metadata.Name
@@ -42,7 +47,7 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 			reasons[name] = "never applied by a rollout"
 			continue
 		}
-		if why, err := touchesSince(in, configRepo, configHead, changes); err != nil {
+		if why, err := touchesSince(in, configRepo, configHead, changes, engineAt); err != nil {
 			reasons[name] = err.Error() + ": planning to be safe"
 		} else if why != "" {
 			reasons[name] = why
@@ -72,7 +77,7 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 }
 
 // touchesSince says what changed for one Application since it settled.
-func touchesSince(in appInputs, configRepo, configHead string, changes changesFunc) (string, error) {
+func touchesSince(in appInputs, configRepo, configHead string, changes changesFunc, engineAt engineFunc) (string, error) {
 	compare := func(repo, base, head string) ([]string, error) {
 		if base == head {
 			return nil, nil
@@ -95,7 +100,13 @@ func touchesSince(in appInputs, configRepo, configHead string, changes changesFu
 			return "its group changed", nil
 		}
 		if in.App.ProjectFile != "" && p == in.App.ProjectFile {
-			return "the project's manifest changed (its engine comes from it)", nil
+			before, err := engineAt(p, in.Settled.ConfigSHA)
+			if err != nil {
+				return "", fmt.Errorf("could not read the engine in %s at %s", p, short(in.Settled.ConfigSHA))
+			}
+			if before != in.App.EngineName() {
+				return "the project's engine changed", nil
+			}
 		}
 	}
 

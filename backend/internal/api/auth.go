@@ -127,14 +127,30 @@ func (h *AuthHandler) GitHubCallback(c *gin.Context) {
 
 	// Decide before creating anything: a user who may not sign in never
 	// gets an account.
-	allowed := invitation != nil || auth.IsBootstrapAdmin(login, user.Email)
+	allowed := invitation != nil || auth.IsBootstrapAdmin(login, user.Email, nil)
 	if !allowed {
 		if existing, err := h.userStore.GetUserByGitHubID(user.GitHubID.Int64); err == nil {
 			allowed, _ = h.userStore.IsInvited(existing.ID)
 		}
 	}
+	// Someone an admin removed only comes back with a new invitation, even
+	// if they still belong to the organization.
+	if invitation == nil {
+		if existing, err := h.userStore.GetUserByGitHubID(user.GitHubID.Int64); err == nil {
+			if removed, err := h.userStore.IsRemoved(existing.ID); err != nil || removed {
+				log.Printf("Sign-in denied for GitHub user %s: removed by an admin", login)
+				deny("removed")
+				return
+			}
+		}
+	}
 	if !allowed {
 		allowed = h.belongsToConnectedAccount(ctx, login, githubToken)
+	}
+	if !allowed && len(auth.AdminTeams()) > 0 {
+		if teams, err := auth.UserTeams(ctx, githubToken); err == nil {
+			allowed = auth.IsBootstrapAdmin(login, user.Email, teams)
+		}
 	}
 	if !allowed {
 		log.Printf("Sign-in denied for GitHub user %s: not in a connected org and not invited", login)
@@ -163,7 +179,9 @@ func (h *AuthHandler) GitHubCallback(c *gin.Context) {
 		log.Printf("Failed to store GitHub token: %v", err)
 	}
 
-	h.syncGitHubTeams(ctx, dbUser.ID, githubToken)
+	teams := NewTeamSync(h.userStore)
+	teams.wait = time.Second // someone is waiting
+	teams.sync(ctx, dbUser.ID, githubToken)
 
 	token, _, err := auth.GenerateJWT(dbUser)
 	if err != nil {
@@ -186,7 +204,7 @@ func (h *AuthHandler) consumeInvitation(inv *db.Invitation, userID string) error
 	if err := h.integrations.AcceptInvitation(tx, inv.ID, userID); err != nil {
 		return err
 	}
-	if err := h.userStore.MarkInvited(tx, userID, auth.Role(inv.Role)); err != nil {
+	if err := h.userStore.MarkInvited(tx, userID, inv.Grants, inv.InvitedBy); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -260,39 +278,18 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
-	sources, err := h.userStore.GetRoleSources(user.ID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load user role"})
-		return
-	}
-
 	c.JSON(http.StatusOK, CurrentUserDTO{
 		UserResponseDTO: userToDTO(user),
-		Role:            sources.Effective(),
-		RoleSources:     sources,
+		Role:            accessFrom(c).Highest(),
+		Access:          accessFrom(c),
 	})
 }
 
-// CurrentUserDTO is the signed-in user plus their effective role.
+// CurrentUserDTO is the signed-in user plus what they may do.
 type CurrentUserDTO struct {
 	UserResponseDTO
-	Role        auth.Role        `json:"role"`
-	RoleSources auth.RoleSources `json:"role_sources"`
-}
-
-// syncGitHubTeams stores the GitHub teams the user belongs to; their
-// GitHub-derived role is computed from these and the current team mappings.
-// It fails closed: if the teams can't be read, the stored teams are cleared
-// rather than left stale.
-func (h *AuthHandler) syncGitHubTeams(ctx context.Context, userID, githubToken string) {
-	teams, err := auth.UserTeams(ctx, githubToken)
-	if err != nil {
-		log.Printf("Failed to read GitHub teams for %s, clearing GitHub-derived role: %v", userID, err)
-		teams = nil
-	}
-	if err := h.userStore.SetGitHubTeams(userID, teams); err != nil {
-		log.Printf("Failed to store GitHub teams for %s: %v", userID, err)
-	}
+	Role auth.Role `json:"role"` // the highest one, anywhere; "" without permissions
+	auth.Access
 }
 
 func (h *AuthHandler) LoginLocal(c *gin.Context) {
@@ -326,6 +323,11 @@ func (h *AuthHandler) LoginLocal(c *gin.Context) {
 	if !auth.VerifyPassword(passwordHash, req.Password) {
 		loginAttempts.fail(req.Email)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid email or password"})
+		return
+	}
+
+	if removed, err := h.userStore.IsRemoved(user.ID); err != nil || removed {
+		c.JSON(http.StatusForbidden, gin.H{"error": "your access was removed; ask an admin for a new invitation"})
 		return
 	}
 

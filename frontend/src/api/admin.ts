@@ -1,27 +1,52 @@
 import axios from 'axios'
-import type { Role, RoleSources } from '../lib/roles'
+import type { Access, Grant, Role } from '../lib/roles'
 import { API_URL } from './url'
 
 function authHeaders() {
   return { Authorization: `Bearer ${localStorage.getItem('auth_token')}` }
 }
 
-export interface TeamUser {
+export interface TeamUser extends Access {
   id: string
   github_login: string
   email: string
   name: string
   avatar_url: string
-  role: Role
-  role_sources: RoleSources
+  /** Signs in with email and password. */
+  local: boolean
 }
 
-export interface RoleMapping {
+/** Who (a person or a GitHub team) + role + where. */
+export interface Permission extends Grant {
   id: string
-  github_org: string
-  team_slug: string
-  role: Role
+  user_id?: string
   created_at: string
+  /** Why it gives nothing: what it points to no longer exists, or the team's organization is not connected. */
+  missing?: string
+  /** For a team: the Project manifest that gives it, and where to see it. */
+  file?: string
+  url?: string
+}
+
+/**
+ * A role to give, in one or more places. Reads like spec.access in
+ * project.yaml: no project = everything, no groups or applications = all of it.
+ */
+export interface NewGrant {
+  role: Role
+  project_id?: string
+  groups?: string[]
+  applications?: string[]
+}
+
+/** What a permission can point to in a project. */
+export interface ProjectScope {
+  project_id: string
+  name: string
+  /** false: the manifests couldn't be read completely, the lists may be incomplete. */
+  known: boolean
+  groups: string[]
+  applications: { application: string; group?: string }[]
 }
 
 export function apiError(err: unknown, fallback: string): string {
@@ -33,27 +58,33 @@ export const adminAPI = {
     const res = await axios.get(`${API_URL}/admin/users`, { headers: authHeaders() })
     return res.data.users
   },
-  async setUserRole(userId: string, role: Role | ''): Promise<TeamUser> {
-    const res = await axios.put(`${API_URL}/admin/users/${userId}/role`, { role }, { headers: authHeaders() })
+  /** Ends their session; they can't sign in until invited again. */
+  async removeUser(userId: string): Promise<void> {
+    await axios.delete(`${API_URL}/admin/users/${userId}`, { headers: authHeaders() })
+  },
+  /** admin_teams: the GitHub teams in TOWERCRANE_ADMINS. */
+  async listPermissions(): Promise<{ permissions: Permission[]; admin_teams: string[] }> {
+    const res = await axios.get(`${API_URL}/admin/permissions`, { headers: authHeaders() })
     return res.data
   },
-  async listRoleMappings(): Promise<RoleMapping[]> {
-    const res = await axios.get(`${API_URL}/admin/role-mappings`, { headers: authHeaders() })
-    return res.data.mappings
+  /** Gives a person a role in one or more places, or changes the one given there. Teams get theirs from project.yaml. */
+  async setPermission(userId: string, grant: NewGrant): Promise<Grant[]> {
+    const res = await axios.put(`${API_URL}/admin/permissions`, { ...grant, user_id: userId }, { headers: authHeaders() })
+    return res.data.permissions
   },
-  async upsertRoleMapping(team: string, role: Role): Promise<RoleMapping> {
-    const res = await axios.put(`${API_URL}/admin/role-mappings`, { team, role }, { headers: authHeaders() })
-    return res.data
+  async deletePermission(id: string): Promise<void> {
+    await axios.delete(`${API_URL}/admin/permissions/${id}`, { headers: authHeaders() })
   },
-  async deleteRoleMapping(id: string): Promise<void> {
-    await axios.delete(`${API_URL}/admin/role-mappings/${id}`, { headers: authHeaders() })
+  async listScopes(): Promise<ProjectScope[]> {
+    const res = await axios.get(`${API_URL}/admin/scopes`, { headers: authHeaders() })
+    return res.data.projects
   },
 }
 
 export interface Invitation {
   id: string
   email: string
-  role: Role
+  permissions: Grant[]
   created_at: string
   expires_at: string
   accepted_by?: string
@@ -65,8 +96,8 @@ export const invitationAPI = {
     const res = await axios.get(`${API_URL}/admin/invitations`, { headers: authHeaders() })
     return res.data.invitations
   },
-  async create(email: string, role: Role): Promise<{ invitation: Invitation; invite_url: string }> {
-    const res = await axios.post(`${API_URL}/admin/invitations`, { email, role }, { headers: authHeaders() })
+  async create(email: string, grant: NewGrant): Promise<{ invitation: Invitation; invite_url: string }> {
+    const res = await axios.post(`${API_URL}/admin/invitations`, { ...grant, email }, { headers: authHeaders() })
     return res.data
   },
   async revoke(id: string): Promise<void> {

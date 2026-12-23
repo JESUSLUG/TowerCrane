@@ -18,7 +18,7 @@ import { StatusBadge } from '../components/ui/StatusBadge'
 import { operationAPI } from '../api/operations'
 import { apiError } from '../api/admin'
 import { useAuth } from '../hooks/useAuth'
-import { atLeast } from '../lib/roles'
+import { atLeast, can } from '../lib/roles'
 import { operationStatus } from '../lib/status'
 import type { Operation } from '../store/operationStore'
 
@@ -96,7 +96,7 @@ export function OperationPage() {
           {op.type === 'plan' && op.awaiting_confirmation && (
             <AwaitingYesCard
               plans={[op]}
-              canApply={atLeast(user?.role, 'approver')}
+              canApply={(app) => can(user, 'approver', repo_id, app)}
               isAdmin={atLeast(user?.role, 'admin')}
               onChanged={(created) => (created ? navigate(operationPath(created.id)) : load())}
             />

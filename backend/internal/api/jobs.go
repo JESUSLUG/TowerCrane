@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
@@ -314,6 +315,9 @@ func (r *JobRunner) List(c *gin.Context) {
 	now := time.Now()
 	views := make([]jobView, 0, len(loaded.Jobs))
 	for _, j := range loaded.Jobs {
+		if !accessFrom(c).Can(auth.RoleReadOnly, repo.ID, j.Instance()) {
+			continue
+		}
 		tz := j.Spec.Timezone
 		if tz == "" {
 			tz = "UTC"
@@ -387,6 +391,9 @@ func (r *JobRunner) RunNow(c *gin.Context) {
 	job := loaded.JobByName(c.Param("job"))
 	if job == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
+		return
+	}
+	if !canUse(c, auth.RoleApprover, repo.ID, job.Instance(), "job not found") {
 		return
 	}
 	if !job.ManualEnabled() {

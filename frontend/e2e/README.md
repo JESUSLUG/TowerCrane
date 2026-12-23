@@ -36,6 +36,6 @@ E2E_EMAIL=admin@example.com E2E_PASSWORD='...' npm run e2e
 The tests read everything, except `override.spec.ts`: it switches one group of the first project
 to another cloud account for a few seconds and always switches it back (no plan or apply is
 started). It is skipped when there is only one cloud account. The delete-account and
-edit-account tests only open their dialog and cancel.
+edit-account tests, and the one that invites someone, only open their dialog and cancel.
 
 The saved session (`e2e/.auth/`), reports and traces are git-ignored.

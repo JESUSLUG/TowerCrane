@@ -63,7 +63,7 @@ same operations; the merged Job is the authorization, so its runs need no "yes".
 | `iac` | Runs `tofu` / `terragrunt`; `local` and `docker` runners |
 | `git` | Clones and updates workspaces, diffs between commits |
 | `githubapp` | GitHub App authentication and installation tokens |
-| `auth` | Email/password and GitHub sign-in, JWT sessions, roles |
+| `auth` | Email/password and GitHub sign-in, JWT sessions, permissions (role + where) |
 | `cloud` | Turns stored cloud accounts into the credentials a run receives |
 | `secrets` | AES-256-GCM encryption of stored credentials (`TOWERCRANE_ENCRYPTION_KEY`) |
 | `schedule` | Cron expressions for Jobs |

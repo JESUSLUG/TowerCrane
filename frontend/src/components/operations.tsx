@@ -26,7 +26,8 @@ export function AwaitingYesCard({
   onChanged,
 }: {
   plans: Operation[]
-  canApply: boolean
+  /** Whether the user may answer for an Application (instance name). */
+  canApply: (application: string) => boolean
   isAdmin: boolean
   onChanged: (created?: Operation) => void
 }) {
@@ -62,7 +63,7 @@ export function AwaitingYesCard({
       </CardHeader>
       <CardBody className="space-y-3">
         {plans.map((op) => {
-          const allowed = op.emergency ? isAdmin : canApply
+          const allowed = op.emergency ? isAdmin : canApply(op.application)
           return (
             <div key={op.id} className="space-y-3 rounded-lg border border-line p-4">
               <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -117,6 +118,7 @@ type OpKind = 'plan' | 'apply' | 'destroy'
 export function RunOperationCard({
   repoId,
   appName,
+  canPlan,
   canApply,
   isAdmin,
   onStarted,
@@ -125,6 +127,7 @@ export function RunOperationCard({
   repoId: string
   /** Instance name ("ecr@sandbox"); "" disables the buttons. */
   appName: string
+  canPlan: boolean
   canApply: boolean
   isAdmin: boolean
   onStarted: (op: Operation) => void
@@ -226,7 +229,8 @@ export function RunOperationCard({
         <div className="flex flex-col gap-3 sm:flex-row">
           <Button
             onClick={() => run('plan')}
-            disabled={executing !== null || !appName}
+            disabled={executing !== null || !appName || !canPlan}
+            title={canPlan ? undefined : 'You can only view this Application'}
             loading={executing === 'plan'}
             variant="primary"
             className="sm:flex-1"
@@ -237,7 +241,7 @@ export function RunOperationCard({
           <Button
             onClick={() => run('apply')}
             disabled={executing !== null || !appName || !canApply || (emergency && !emergencyReady)}
-            title={canApply ? undefined : 'Only approvers and admins can apply'}
+            title={canApply ? undefined : 'Only approvers of this Application can apply'}
             loading={executing === 'apply'}
             variant={emergency ? 'danger' : 'secondary'}
             className="sm:flex-1"

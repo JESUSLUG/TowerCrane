@@ -135,10 +135,11 @@ func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository) {
 			// commit as the starting point instead of reacting to it.
 			p.hooks.snapshots.readSnapshot(ctx, p.gh, repo, sha)
 		default:
-			if p.hooks.snapshots.Get(repo.ID) == nil {
-				// First poll since TowerCrane started: read the commit (this
-				// also syncs the repository's Project manifest).
-				p.hooks.snapshots.readSnapshot(ctx, p.gh, repo, sha)
+			// Keep up with the branch (this also syncs the repository's
+			// Project manifest). A commit that couldn't be read is tried again
+			// on every poll: it may take a permission away.
+			if _, err := p.hooks.snapshots.readSnapshot(ctx, p.gh, repo, sha); err != nil {
+				log.Printf("poller: %s: %v", repo.FullName, err)
 			}
 			go p.hooks.onDefaultBranchCommit(repo, sha)
 		}

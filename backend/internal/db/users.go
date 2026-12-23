@@ -55,21 +55,16 @@ func (s *UserStore) CreateTables() error {
 		// Sessions (JWTs) issued before this moment are refused (sign-out).
 		`ALTER TABLE users ADD COLUMN IF NOT EXISTS sessions_revoked_at TIMESTAMP`,
 		`ALTER TABLE users ALTER COLUMN github_id TYPE BIGINT`,
+		// Set when an admin removed the person: they can't sign in, but the
+		// row stays (the history says who did what).
+		`ALTER TABLE users ADD COLUMN IF NOT EXISTS removed_at TIMESTAMP`,
 	} {
 		if _, err := s.db.Exec(m); err != nil {
 			return err
 		}
 	}
 
-	if _, err := s.db.Exec(`
-	CREATE TABLE IF NOT EXISTS role_mappings (
-		id UUID PRIMARY KEY,
-		github_org VARCHAR(255) NOT NULL,
-		team_slug VARCHAR(255) NOT NULL,
-		role VARCHAR(20) NOT NULL,
-		created_at TIMESTAMP NOT NULL,
-		UNIQUE (github_org, team_slug)
-	)`); err != nil {
+	if err := s.createPermissions(); err != nil {
 		return err
 	}
 
@@ -98,17 +93,18 @@ func (s *UserStore) GetOrCreateUser(user *auth.User) (*auth.User, error) {
 		}
 	}
 
-	// Create new user
+	// Create new user. Emails are unique: a hidden one, or one that another
+	// account has, is not stored.
 	user.ID = uuid.New().String()
 	user.CreatedAt = time.Now()
 	user.UpdatedAt = time.Now()
 
 	query := `
 	INSERT INTO users (id, github_id, github_login, email, name, avatar_url, created_at, updated_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	ON CONFLICT (github_id) DO UPDATE 
-	SET email = $4, name = $5, avatar_url = $6, updated_at = $8
-	RETURNING id, github_id, github_login, email, name, avatar_url, created_at, updated_at
+	VALUES ($1, $2, $3, (SELECT $4 WHERE $4 <> '' AND NOT EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($4))), $5, $6, $7, $8)
+	ON CONFLICT (github_id) DO UPDATE
+	SET name = $5, avatar_url = $6, updated_at = $8
+	RETURNING id, github_id, github_login, COALESCE(email, ''), name, avatar_url, created_at, updated_at
 	`
 
 	var githubID *int64
@@ -126,19 +122,19 @@ func (s *UserStore) GetOrCreateUser(user *auth.User) (*auth.User, error) {
 }
 
 func (s *UserStore) GetUserByGitHubID(githubID int64) (*auth.User, error) {
-	query := `SELECT id, github_id, github_login, email, name, avatar_url, created_at, updated_at FROM users WHERE github_id = $1`
+	query := `SELECT id, github_id, github_login, COALESCE(email, ''), name, avatar_url, created_at, updated_at FROM users WHERE github_id = $1`
 	row := s.db.QueryRow(query, githubID)
 	return s.scanUser(row)
 }
 
 func (s *UserStore) GetUserByGitHubLogin(login string) (*auth.User, error) {
-	query := `SELECT id, github_id, github_login, email, name, avatar_url, created_at, updated_at FROM users WHERE github_login = $1`
+	query := `SELECT id, github_id, github_login, COALESCE(email, ''), name, avatar_url, created_at, updated_at FROM users WHERE github_login = $1`
 	row := s.db.QueryRow(query, login)
 	return s.scanUser(row)
 }
 
 func (s *UserStore) GetUserByID(id string) (*auth.User, error) {
-	query := `SELECT id, github_id, github_login, email, name, avatar_url, created_at, updated_at FROM users WHERE id = $1`
+	query := `SELECT id, github_id, github_login, COALESCE(email, ''), name, avatar_url, created_at, updated_at FROM users WHERE id = $1`
 	row := s.db.QueryRow(query, id)
 	return s.scanUser(row)
 }
@@ -172,7 +168,7 @@ func (s *UserStore) CreateLocalUser(email, passwordHash, name string) (*auth.Use
 }
 
 func (s *UserStore) GetUserByEmail(email string) (*auth.User, error) {
-	query := `SELECT id, github_id, github_login, email, name, avatar_url, created_at, updated_at FROM users WHERE lower(email) = lower($1)`
+	query := `SELECT id, github_id, github_login, COALESCE(email, ''), name, avatar_url, created_at, updated_at FROM users WHERE lower(email) = lower($1)`
 	row := s.db.QueryRow(query, email)
 	return s.scanUser(row)
 }
@@ -245,63 +241,6 @@ func (s *UserStore) EncryptGitHubTokens() (int, error) {
 	return len(todo), nil
 }
 
-// UserWithRoles is a user plus every source its role comes from.
-type UserWithRoles struct {
-	User  *auth.User
-	Roles auth.RoleSources
-}
-
-// GetRoleSources returns where a user's role comes from. The GitHub-derived
-// role is computed from the user's teams (refreshed at sign-in) and the
-// current team mappings, so changing a mapping takes effect immediately.
-func (s *UserStore) GetRoleSources(userID string) (auth.RoleSources, error) {
-	var local, teams, login sql.NullString
-	var email string
-	err := s.db.QueryRow(`SELECT local_role, github_teams, github_login, COALESCE(email, '') FROM users WHERE id = $1`, userID).
-		Scan(&local, &teams, &login, &email)
-	if err != nil {
-		return auth.RoleSources{}, err
-	}
-	mappings, err := s.ListRoleMappings()
-	if err != nil {
-		return auth.RoleSources{}, err
-	}
-	return auth.RoleSources{
-		Local:     auth.Role(local.String),
-		GitHub:    githubRole(teams.String, mappings),
-		Bootstrap: auth.IsBootstrapAdmin(login.String, email),
-	}, nil
-}
-
-// githubRole is the highest role any of the user's teams is mapped to.
-func githubRole(teamsJSON string, mappings []RoleMapping) auth.Role {
-	var teams []string
-	_ = json.Unmarshal([]byte(teamsJSON), &teams)
-	member := make(map[string]bool, len(teams))
-	for _, t := range teams {
-		member[t] = true
-	}
-	role := auth.RoleNone
-	for _, m := range mappings {
-		if member[m.GitHubOrg+"/"+m.TeamSlug] {
-			role = auth.MaxRole(role, m.Role)
-		}
-	}
-	return role
-}
-
-// SetLocalRole sets the role assigned inside TowerCrane.
-func (s *UserStore) SetLocalRole(userID string, role auth.Role) error {
-	res, err := s.db.Exec(`UPDATE users SET local_role = NULLIF($1, ''), updated_at = $2 WHERE id = $3`, string(role), time.Now(), userID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
 // SetGitHubTeams stores the GitHub teams ("org/slug") the user belongs to.
 func (s *UserStore) SetGitHubTeams(userID string, teams []string) error {
 	if teams == nil {
@@ -310,87 +249,6 @@ func (s *UserStore) SetGitHubTeams(userID string, teams []string) error {
 	data, _ := json.Marshal(teams)
 	_, err := s.db.Exec(`UPDATE users SET github_teams = $1, updated_at = $2 WHERE id = $3`, string(data), time.Now(), userID)
 	return err
-}
-
-// ListUsersWithRoles returns every user with their role sources.
-func (s *UserStore) ListUsersWithRoles() ([]UserWithRoles, error) {
-	mappings, err := s.ListRoleMappings()
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.db.Query(`SELECT id, github_id, github_login, COALESCE(email, ''), COALESCE(name, ''), avatar_url,
-		created_at, updated_at, local_role, github_teams FROM users ORDER BY created_at`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []UserWithRoles
-	for rows.Next() {
-		u := &auth.User{}
-		var local, teams sql.NullString
-		if err := rows.Scan(&u.ID, &u.GitHubID, &u.GitHubLogin, &u.Email, &u.Name, &u.AvatarURL,
-			&u.CreatedAt, &u.UpdatedAt, &local, &teams); err != nil {
-			return nil, err
-		}
-		out = append(out, UserWithRoles{User: u, Roles: auth.RoleSources{
-			Local:     auth.Role(local.String),
-			GitHub:    githubRole(teams.String, mappings),
-			Bootstrap: auth.IsBootstrapAdmin(u.GitHubLogin.String, u.Email),
-		}})
-	}
-	return out, rows.Err()
-}
-
-// RoleMapping grants a TowerCrane role to every member of a GitHub team.
-type RoleMapping struct {
-	ID        string    `json:"id"`
-	GitHubOrg string    `json:"github_org"`
-	TeamSlug  string    `json:"team_slug"`
-	Role      auth.Role `json:"role"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-func (s *UserStore) ListRoleMappings() ([]RoleMapping, error) {
-	rows, err := s.db.Query(`SELECT id, github_org, team_slug, role, created_at FROM role_mappings ORDER BY github_org, team_slug`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []RoleMapping
-	for rows.Next() {
-		var m RoleMapping
-		if err := rows.Scan(&m.ID, &m.GitHubOrg, &m.TeamSlug, &m.Role, &m.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-// UpsertRoleMapping creates or updates the role granted to a GitHub team.
-func (s *UserStore) UpsertRoleMapping(org, team string, role auth.Role) (*RoleMapping, error) {
-	m := &RoleMapping{}
-	err := s.db.QueryRow(`
-	INSERT INTO role_mappings (id, github_org, team_slug, role, created_at)
-	VALUES ($1, lower($2), lower($3), $4, $5)
-	ON CONFLICT (github_org, team_slug) DO UPDATE SET role = EXCLUDED.role
-	RETURNING id, github_org, team_slug, role, created_at`,
-		uuid.New().String(), org, team, string(role), time.Now()).
-		Scan(&m.ID, &m.GitHubOrg, &m.TeamSlug, &m.Role, &m.CreatedAt)
-	return m, err
-}
-
-func (s *UserStore) DeleteRoleMapping(id string) error {
-	res, err := s.db.Exec(`DELETE FROM role_mappings WHERE id = $1`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
 }
 
 // DB exposes the connection so callers can run multi-store transactions.
@@ -424,8 +282,11 @@ func (s *UserStore) CreateInitialAdmin(email, passwordHash, name string) (*auth.
 		return nil, ErrAlreadySetUp
 	}
 
-	user, err := insertLocalUser(tx, email, passwordHash, name, auth.RoleAdmin, false)
+	user, err := insertLocalUser(tx, email, passwordHash, name, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := grantUser(tx, user.ID, auth.Grant{Role: auth.RoleAdmin}, user.ID); err != nil {
 		return nil, err
 	}
 	return user, tx.Commit()
@@ -435,33 +296,47 @@ func (s *UserStore) CreateInitialAdmin(email, passwordHash, name string) (*auth.
 var ErrAlreadySetUp = errors.New("towercrane is already set up")
 
 // CreateInvitedLocalUser creates a local account inside tx (used together
-// with consuming the invitation, so both happen or neither does).
-func (s *UserStore) CreateInvitedLocalUser(tx *sql.Tx, email, passwordHash, name string, role auth.Role) (*auth.User, error) {
-	return insertLocalUser(tx, email, passwordHash, name, role, true)
+// with consuming the invitation, so both happen or neither does). A local
+// account that was removed comes back with the new password.
+func (s *UserStore) CreateInvitedLocalUser(tx *sql.Tx, email, passwordHash, name string, grants []auth.Grant, invitedBy string) (*auth.User, error) {
+	u := &auth.User{}
+	err := tx.QueryRow(`UPDATE users SET password_hash = $2, name = COALESCE(NULLIF($3, ''), name), updated_at = $4
+		WHERE lower(email) = lower($1) AND is_local_user AND removed_at IS NOT NULL
+		RETURNING id, github_id, github_login, email, name, avatar_url, created_at, updated_at`, email, passwordHash, name, time.Now()).
+		Scan(&u.ID, &u.GitHubID, &u.GitHubLogin, &u.Email, &u.Name, &u.AvatarURL, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		u, err = insertLocalUser(tx, email, passwordHash, name, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return u, s.MarkInvited(tx, u.ID, grants, invitedBy)
 }
 
-func insertLocalUser(tx *sql.Tx, email, passwordHash, name string, role auth.Role, invited bool) (*auth.User, error) {
+func insertLocalUser(tx *sql.Tx, email, passwordHash, name string, invited bool) (*auth.User, error) {
 	u := &auth.User{}
 	err := tx.QueryRow(`
-	INSERT INTO users (id, email, name, password_hash, is_local_user, local_role, invited, created_at, updated_at)
-	VALUES ($1, lower($2), $3, $4, TRUE, NULLIF($5, ''), $6, $7, $7)
+	INSERT INTO users (id, email, name, password_hash, is_local_user, invited, created_at, updated_at)
+	VALUES ($1, lower($2), $3, $4, TRUE, $5, $6, $6)
 	RETURNING id, github_id, github_login, email, name, avatar_url, created_at, updated_at`,
-		uuid.New().String(), email, name, passwordHash, string(role), invited, time.Now()).
+		uuid.New().String(), email, name, passwordHash, invited, time.Now()).
 		Scan(&u.ID, &u.GitHubID, &u.GitHubLogin, &u.Email, &u.Name, &u.AvatarURL, &u.CreatedAt, &u.UpdatedAt)
 	return u, err
 }
 
 // MarkInvited records, inside tx, that a user joined through an invitation
-// and gives them the invited role (never lowering a role they already have).
-func (s *UserStore) MarkInvited(tx *sql.Tx, userID string, role auth.Role) error {
-	var current sql.NullString
-	if err := tx.QueryRow(`SELECT local_role FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&current); err != nil {
+// (again, if they had been removed) and gives them its permissions, never
+// lowering one they already have.
+func (s *UserStore) MarkInvited(tx *sql.Tx, userID string, grants []auth.Grant, invitedBy string) error {
+	if _, err := tx.Exec(`UPDATE users SET invited = TRUE, removed_at = NULL, updated_at = $1 WHERE id = $2`, time.Now(), userID); err != nil {
 		return err
 	}
-	newRole := auth.MaxRole(auth.Role(current.String), role)
-	_, err := tx.Exec(`UPDATE users SET invited = TRUE, local_role = NULLIF($1, ''), updated_at = $2 WHERE id = $3`,
-		string(newRole), time.Now(), userID)
-	return err
+	for _, g := range grants {
+		if err := grantUser(tx, userID, g, invitedBy); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // IsInvited reports whether the user joined through an invitation.
@@ -476,24 +351,6 @@ func (s *UserStore) IsLocalUser(userID string) (bool, error) {
 	var local sql.NullBool
 	err := s.db.QueryRow(`SELECT is_local_user FROM users WHERE id = $1`, userID).Scan(&local)
 	return local.Bool, err
-}
-
-// IsAdminGitHubLogin reports whether a GitHub account belongs to a TowerCrane
-// admin: listed in TOWERCRANE_ADMINS, or linked to a user whose effective
-// role is admin.
-func (s *UserStore) IsAdminGitHubLogin(login string) bool {
-	if login == "" {
-		return false
-	}
-	if auth.IsBootstrapAdmin(login, "") {
-		return true
-	}
-	var id string
-	if err := s.db.QueryRow(`SELECT id FROM users WHERE lower(github_login) = lower($1)`, login).Scan(&id); err != nil {
-		return false
-	}
-	sources, err := s.GetRoleSources(id)
-	return err == nil && sources.Effective() == auth.RoleAdmin
 }
 
 // SessionsRevokedAt is when the user last signed out (zero if never): JWTs

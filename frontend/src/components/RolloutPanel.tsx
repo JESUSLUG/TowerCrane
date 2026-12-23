@@ -20,7 +20,7 @@ import { InstanceName, appNames, splitInstance } from './InstanceName'
 const retryable: RolloutItemStatus[] = ['failed', 'blocked', 'rejected', 'discarded', 'skipped', 'unchanged']
 
 /** Explains why a waiting item hasn't started yet. */
-function waitingReason(item: RolloutItem, byApp: Map<string, RolloutItem>): string | null {
+function waitingReason(item: RolloutItem, byApp: Map<string, RolloutItem>, someHidden: boolean): string | null {
   if (item.status !== 'waiting') return null
   if (item.paused) return 'Paused by an admin'
   const pending = item.depends_on.filter((d) => {
@@ -28,7 +28,7 @@ function waitingReason(item: RolloutItem, byApp: Map<string, RolloutItem>): stri
     return st !== 'applied' && st !== 'no_changes' && st !== 'unchanged' && st !== 'destroyed'
   })
   if (pending.length > 0) return `Waiting for ${appNames(pending)}`
-  return 'Next in line'
+  return someHidden ? 'Waiting for its turn' : 'Next in line'
 }
 
 /** "after vpc, ecr · after group sandbox": dependsOn in the group, then promotion. */
@@ -49,13 +49,15 @@ function afterText(item: RolloutItem): string {
 /**
  * The latest rollout of a repository: every Application of the commit in the
  * order TowerCrane runs them. Admins can reorder Applications that are still
- * waiting (never against dependsOn), pause/resume them and retry failures.
+ * waiting (never against dependsOn) and pause/resume them; approvers of an
+ * Application can retry it. Applications the user can't see are only counted.
  * With group, only that group's Applications are shown; with
  * ungroupedOnly, only the Applications without a group.
  */
 export function RolloutPanel({
   repoId,
   isAdmin,
+  canRetry,
   group,
   ungroupedOnly,
   fallback,
@@ -63,6 +65,8 @@ export function RolloutPanel({
 }: {
   repoId: string
   isAdmin: boolean
+  /** Whether the user may retry an Application (instance name). */
+  canRetry: (application: string) => boolean
   group?: string
   ungroupedOnly?: boolean
   /** Shown instead when there is no rollout (with these Applications) yet. */
@@ -95,6 +99,7 @@ export function RolloutPanel({
     if (ungroupedOnly) return !g
     return true
   })
+  const hidden = latest.hidden_items ?? 0
   if (items.length === 0) {
     return <>{fallback}</>
   }
@@ -143,7 +148,7 @@ export function RolloutPanel({
         {loadError && <Alert>{loadError}</Alert>}
         <ol className="space-y-2">
           {items.map((item, index) => {
-            const reason = waitingReason(item, byApp)
+            const reason = waitingReason(item, byApp, hidden > 0)
             const canMove = isAdmin && latest.status === 'running' && item.status === 'waiting'
             return (
               <li
@@ -193,67 +198,63 @@ export function RolloutPanel({
                         <Terminal className="h-4 w-4" /> Logs
                       </Button>
                     )}
-                    {isAdmin && (
+                    {canMove && (
                       <>
-                        {canMove && (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={index === 0 || busy !== null}
-                              onClick={() => move(index, -1)}
-                              aria-label="Move up"
-                              title="Move up"
-                            >
-                              <ArrowUp className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={index === items.length - 1 || busy !== null}
-                              onClick={() => move(index, 1)}
-                              aria-label="Move down"
-                              title="Move down"
-                            >
-                              <ArrowDown className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              loading={busy === `pause-${item.application}`}
-                              onClick={() =>
-                                run(
-                                  `pause-${item.application}`,
-                                  () => rolloutAPI.action(latest.id, item.application, item.paused ? 'resume' : 'pause'),
-                                  `${splitInstance(item.application).app} ${item.paused ? 'resumed' : 'paused'}`
-                                )
-                              }
-                              aria-label={item.paused ? 'Resume' : 'Pause'}
-                              title={item.paused ? 'Resume' : 'Pause'}
-                            >
-                              {busy !== `pause-${item.application}` &&
-                                (item.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />)}
-                            </Button>
-                          </>
-                        )}
-                        {retryable.includes(item.status) && latest.status !== 'superseded' && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            loading={busy === `retry-${item.application}`}
-                            onClick={() =>
-                              run(
-                                `retry-${item.application}`,
-                                () => rolloutAPI.action(latest.id, item.application, 'retry'),
-                                `${splitInstance(item.application).app} queued again`
-                              )
-                            }
-                          >
-                            {busy !== `retry-${item.application}` && <RotateCcw className="h-4 w-4" />}{' '}
-                            {item.status === 'unchanged' ? 'Plan' : 'Retry'}
-                          </Button>
-                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={index === 0 || busy !== null}
+                          onClick={() => move(index, -1)}
+                          aria-label="Move up"
+                          title="Move up"
+                        >
+                          <ArrowUp className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={index === items.length - 1 || busy !== null}
+                          onClick={() => move(index, 1)}
+                          aria-label="Move down"
+                          title="Move down"
+                        >
+                          <ArrowDown className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={busy === `pause-${item.application}`}
+                          onClick={() =>
+                            run(
+                              `pause-${item.application}`,
+                              () => rolloutAPI.action(latest.id, item.application, item.paused ? 'resume' : 'pause'),
+                              `${splitInstance(item.application).app} ${item.paused ? 'resumed' : 'paused'}`
+                            )
+                          }
+                          aria-label={item.paused ? 'Resume' : 'Pause'}
+                          title={item.paused ? 'Resume' : 'Pause'}
+                        >
+                          {busy !== `pause-${item.application}` &&
+                            (item.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />)}
+                        </Button>
                       </>
+                    )}
+                    {canRetry(item.application) && retryable.includes(item.status) && latest.status !== 'superseded' && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={busy === `retry-${item.application}`}
+                        onClick={() =>
+                          run(
+                            `retry-${item.application}`,
+                            () => rolloutAPI.action(latest.id, item.application, 'retry'),
+                            `${splitInstance(item.application).app} queued again`
+                          )
+                        }
+                      >
+                        {busy !== `retry-${item.application}` && <RotateCcw className="h-4 w-4" />}{' '}
+                        {item.status === 'unchanged' ? 'Plan' : 'Retry'}
+                      </Button>
                     )}
                   </div>
                 </div>
@@ -267,6 +268,11 @@ export function RolloutPanel({
             )
           })}
         </ol>
+        {hidden > 0 && (
+          <p className="text-xs text-muted">
+            +{hidden} {hidden === 1 ? 'Application' : 'Applications'} of this project you can't see
+          </p>
+        )}
       </CardBody>
     </Card>
   )

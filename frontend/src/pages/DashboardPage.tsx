@@ -4,7 +4,10 @@ import { useAuth } from '../hooks/useAuth'
 import { Layout } from '../components/Layout'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
 import { PageHeader } from '../components/ui/PageHeader'
+import { RoleBadge } from '../components/RoleBadge'
+import { useProjects } from '../hooks/useProject'
 import { cn } from '../lib/utils'
+import { scopeLabel } from '../lib/roles'
 
 const quickLinks = [
   {
@@ -32,6 +35,8 @@ const quickLinks = [
 
 export function DashboardPage() {
   const { user } = useAuth()
+  const { projects } = useProjects()
+  const projectName = (id: string) => projects?.find((p) => p.id === id)?.name
 
   return (
     <Layout>
@@ -101,6 +106,24 @@ export function DashboardPage() {
               <div>
                 <dt className="text-muted">User ID</dt>
                 <dd className="font-mono text-xs font-semibold text-ink">{user.id}</dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-muted">Permissions</dt>
+                <dd>
+                  <ul className="mt-1.5 space-y-1.5">
+                    {user.bootstrap && (
+                      <li className="flex flex-wrap items-center gap-2 text-ink">
+                        <RoleBadge role="admin" /> Everything <span className="text-muted">· from the server config</span>
+                      </li>
+                    )}
+                    {user.permissions.map((p, i) => (
+                      <li key={i} className="flex flex-wrap items-center gap-2 text-ink">
+                        <RoleBadge role={p.role} /> {scopeLabel(p, projectName)}
+                        {p.team && <span className="text-muted">· from @{p.team}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
               </div>
             </dl>
           </CardBody>

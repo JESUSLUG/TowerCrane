@@ -24,7 +24,7 @@ import type { MapApplication } from '../api/resourceMap'
 import { GroupCard } from '../components/GroupCloud'
 import { InstanceName, appNames } from '../components/InstanceName'
 import { useAuth } from '../hooks/useAuth'
-import { atLeast } from '../lib/roles'
+import { atLeast, can, canProject } from '../lib/roles'
 import { syncStatus } from '../lib/status'
 import { engineLabel } from '../lib/engine'
 
@@ -89,6 +89,7 @@ export function ApplicationsPage() {
                   map.read_at && `read ${timeAgo(map.read_at)}`,
                   groups.length > 0 && `${groups.length} groups`,
                   `${apps.length} Applications`,
+                  map.partial && 'you see part of this project',
                 ]}
               />
               <RefreshingHint show={refreshing} />
@@ -102,6 +103,7 @@ export function ApplicationsPage() {
               project={project}
               map={map}
               isAdmin={isAdmin}
+              seesAll={canProject(user, 'read-only', repo_id)}
               onMapChange={reloadMap}
             />
             <ButtonLink to={`/projects/${repo_id}/operations`}>
@@ -134,7 +136,7 @@ export function ApplicationsPage() {
       {error && <Alert className="mb-6">{error}</Alert>}
 
       {/* With groups, each group's page holds its rollout; here only the ungrouped one. */}
-      <RolloutPanel repoId={repo_id} isAdmin={isAdmin} ungroupedOnly={groups.length > 0} onChange={load} />
+      <RolloutPanel repoId={repo_id} isAdmin={isAdmin} canRetry={(app) => can(user, 'approver', repo_id, app)} ungroupedOnly={groups.length > 0} onChange={load} />
 
       {loading ? (
         <Spinner label="Reading the manifests..." />
@@ -142,7 +144,7 @@ export function ApplicationsPage() {
         <EmptyState
           icon={Boxes}
           title="No Applications yet"
-          description={`Add an Application manifest in ${project?.manifests_dir ? project.manifests_dir + '/' : 'the repository root'} (apiVersion: towercrane.io/v1alpha1) to let TowerCrane manage an environment.`}
+          description={map.partial ? 'The Applications you have permission on show up here.' : `Add an Application manifest in ${project?.manifests_dir ? project.manifests_dir + '/' : 'the repository root'} (apiVersion: towercrane.io/v1alpha1) to let TowerCrane manage an environment.`}
         />
       ) : (
         <div className="space-y-8">

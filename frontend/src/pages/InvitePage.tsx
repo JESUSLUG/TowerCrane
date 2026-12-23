@@ -5,17 +5,19 @@ import { AuthDivider, AuthShell } from '../components/AuthShell'
 import { Field, Input } from '../components/ui/Field'
 import { Button } from '../components/ui/Button'
 import { Alert } from '../components/ui/Alert'
-import { Badge } from '../components/ui/Badge'
+import { RoleBadge } from '../components/RoleBadge'
 import { Spinner } from '../components/ui/Spinner'
 import { GithubIcon } from '../components/ui/GithubIcon'
 import { useAuth } from '../hooks/useAuth'
 import { useAuthStore } from '../store/authStore'
 import { apiError } from '../api/admin'
-import { roleLabels, type Role } from '../lib/roles'
+import type { Role } from '../lib/roles'
 
 interface InvitationInfo {
   email: string
   role: Role
+  /** Each like "platform / sandbox"; none = everything. */
+  where: string[]
   expires_at: string
 }
 
@@ -73,7 +75,12 @@ export function InvitePage() {
     <AuthShell title="You're invited to TowerCrane">
       <div className="mb-6 flex flex-col items-center gap-2 text-sm">
         <span className="font-mono text-ink">{info.email}</span>
-        <Badge tone="primary">{roleLabels[info.role]}</Badge>
+        <RoleBadge role={info.role} />
+        <ul className="space-y-0.5 text-center text-muted">
+          {(info.where.length > 0 ? info.where : ['Everything']).map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
       </div>
 
       <Button variant="primary" size="lg" className="w-full" onClick={() => login(`invite:${token}`)}>
