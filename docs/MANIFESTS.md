@@ -815,7 +815,8 @@ in one group, give it `read-only` on the project and `approver` on the group.
   `TOWERCRANE_PR_CHECKS`). If it is merged anyway,
   the project's alerts show it and the last valid permissions stay.
 - **Whoever can merge `project.yaml` can give permissions** on the project: protect it with `CODEOWNERS`.
-- The Team page shows what each team has and the file it comes from.
+- The Team page shows what each team has and the file it comes from. Its **Refresh** button reads every `project.yaml` and
+  the members of the teams right away, and says what is wrong if a rule can't be applied. It never starts a plan.
 
 **Admins are global**, so a project can't name them. The server config does, with GitHub logins, emails or teams:
 

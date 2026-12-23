@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
 )
+
+var errNotStored = errors.New("the project could not be stored: see the server log")
 
 // Projects are manifests too: a connected repository with a Project manifest
 // (kind: Project) is a project's configuration. Whenever TowerCrane reads a
@@ -33,15 +36,16 @@ func NewProjectSync(projects *db.ProjectStore, repoStore *db.RepositoryStore, sn
 	return &ProjectSync{projects: projects, repoStore: repoStore, snapshots: snapshots, gh: gh, users: users}
 }
 
-// Sync applies a repository's Project manifest (from one of its commits).
-func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
+// Sync applies a repository's Project manifest (from one of its commits). The
+// error, already logged, says what was left as it was.
+func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) error {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 
 	pm, err := manifest.FindProject(files)
 	if err != nil {
 		log.Printf("project: %s: %v (project left as it was)", repo.FullName, err)
-		return
+		return err
 	}
 	if pm == nil {
 		// A project created from a manifest goes away with it.
@@ -50,14 +54,13 @@ func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
 				log.Printf("project: %s: %s was removed, project %q removed (the cloud is untouched)", repo.FullName, p.ManifestFile, p.Name)
 			}
 		}
-		ps.setTeams(repo, nil) // only a manifest gives them permissions
-		return
+		return ps.setTeams(repo, nil) // only a manifest gives them permissions
 	}
 
 	connected, err := ps.repoStore.ListRepositories()
 	if err != nil {
 		log.Printf("project: %s: %v", repo.FullName, err)
-		return
+		return errNotStored
 	}
 	byName := map[string]string{}
 	for _, r := range connected {
@@ -77,7 +80,7 @@ func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
 	created, err := ps.projects.SyncFromManifest(repo.ID, m)
 	if err != nil {
 		log.Printf("project: %s: %v", repo.FullName, err)
-		return
+		return errNotStored
 	}
 	if created {
 		log.Printf("project: %s: project %q created from %s", repo.FullName, m.Name, pm.File)
@@ -86,19 +89,34 @@ func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
 	loaded := manifest.LoadIn(files, pm.Layout())
 	if loaded.AccessErr != nil {
 		log.Printf("project: %s: %v (team permissions left as they were)", repo.FullName, loaded.AccessErr)
-		return
+		return loaded.AccessErr
 	}
 	grants := make([]auth.Grant, 0, len(loaded.Access))
 	for _, a := range loaded.Access {
 		grants = append(grants, auth.Grant{Team: a.Team, Role: auth.Role(a.Role), Scope: auth.Scope{Group: a.Group, Application: a.Application}})
 	}
-	ps.setTeams(repo, grants)
+	return ps.setTeams(repo, grants)
 }
 
-func (ps *ProjectSync) setTeams(repo *models.Repository, grants []auth.Grant) {
+func (ps *ProjectSync) setTeams(repo *models.Repository, grants []auth.Grant) error {
 	if err := ps.users.SetProjectTeams(repo.ID, grants); err != nil {
 		log.Printf("project: %s: failed to store the team permissions: %v", repo.FullName, err)
+		return errNotStored
 	}
+	return nil
+}
+
+// Refresh reads the repository's current commit and applies its Project
+// manifest again, also when the commit was already read.
+func (ps *ProjectSync) Refresh(ctx context.Context, repo *models.Repository) error {
+	snap, err := ps.snapshots.readSnapshot(ctx, ps.gh, repo, "")
+	if err != nil {
+		return err
+	}
+	if last := ps.snapshots.Get(repo.ID); last != nil {
+		snap = last // the poller may have read a newer one meanwhile
+	}
+	return ps.Sync(repo, snap.Files)
 }
 
 // ResyncAll re-applies every Project manifest (e.g. after a repository was

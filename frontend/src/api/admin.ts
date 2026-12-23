@@ -75,6 +75,11 @@ export const adminAPI = {
   async deletePermission(id: string): Promise<void> {
     await axios.delete(`${API_URL}/admin/permissions/${id}`, { headers: authHeaders() })
   },
+  /** Reads every project.yaml and the members of the GitHub teams now. problems: what couldn't be read or applied. */
+  async refreshPermissions(): Promise<string[]> {
+    const res = await axios.post(`${API_URL}/admin/permissions/refresh`, {}, { headers: authHeaders() })
+    return res.data.problems
+  },
   async listScopes(): Promise<ProjectScope[]> {
     const res = await axios.get(`${API_URL}/admin/scopes`, { headers: authHeaders() })
     return res.data.projects
