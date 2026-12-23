@@ -78,7 +78,8 @@ Restart the backend.
 1. In TowerCrane go to **Integrations → GitHub → Connect organization or repos**.
 2. On GitHub, pick the org or account. Then choose **All repositories** or **Only select repositories**.
    Selecting repositories is how you connect specific repos.
-3. GitHub sends you back to TowerCrane, which registers the installation.
+3. GitHub sends you back to TowerCrane, which asks before connecting the account. Connect only the ones you know:
+   anyone can install a public app.
 4. **Repositories → Connect new** now lists every repo the app can see. Connect your project's repositories:
    the one with `project.yaml` (configuration) and its code repositories. The project appears in **Projects**
    on its own.

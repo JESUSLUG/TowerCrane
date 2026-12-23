@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react'
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTabParam } from '../hooks/useTabParam'
 import { Dialog } from '../components/ui/Dialog'
@@ -150,7 +150,7 @@ function GitHubTab() {
             {data.app_error && <Alert className="mb-4">{data.app_error}</Alert>}
             {(data.pending_installations?.length ?? 0) > 0 && (
               <Alert tone="attention" className="mb-4">
-                <p className="mb-2">The app is installed on these accounts but TowerCrane hasn't connected them yet:</p>
+                <p className="mb-2">The app is installed on these accounts but TowerCrane hasn't connected them yet. Connect only the ones you know:</p>
                 <ul className="space-y-2">
                   {data.pending_installations!.map((inst) => (
                     <li key={inst.installation_id} className="flex items-center justify-between gap-3">
@@ -246,23 +246,42 @@ function formatInterval(seconds: number): string {
   return `${seconds} seconds`
 }
 
-/** GitHub sends admins here (the app's Setup URL) after installing the app. */
+/**
+ * GitHub sends admins here (the app's Setup URL) after installing the app or
+ * changing its repositories. Anyone can make a link to this page, and install
+ * a public app, so a new account is only connected if the admin says so.
+ */
 export function GitHubSetupCallback() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
+  const confirm = useConfirm()
   const [error, setError] = useState<string | null>(null)
+  const started = useRef(false) // asks once
 
   useEffect(() => {
+    if (started.current) return
+    started.current = true
     const id = Number(params.get('installation_id'))
-    if (!id) {
-      navigate('/integrations', { replace: true })
-      return
+    const connect = async () => {
+      const { installations, pending_installations = [] } = await integrationAPI.github()
+      const pending = pending_installations.find((i) => i.installation_id === id)
+      if (pending) {
+        const ok = await confirm({
+          title: `Connect ${pending.account_login}?`,
+          description:
+            'Its members will be able to sign in to TowerCrane, and you can connect its repositories. Continue only if you have just installed the app there.',
+          confirmLabel: 'Connect',
+        })
+        if (!ok) return
+      }
+      // One already connected: its choice of repositories may have changed.
+      if (pending || installations.some((i) => i.installation_id === id)) await integrationAPI.addInstallation(id)
+      if (pending) toast.success(`${pending.account_login} connected`)
     }
-    integrationAPI
-      .addInstallation(id)
+    connect()
       .then(() => navigate('/integrations', { replace: true }))
-      .catch((err) => setError(apiError(err, 'Failed to register the installation')))
-  }, [params, navigate])
+      .catch((err) => setError(apiError(err, 'Failed to connect the installation')))
+  }, [params, navigate, confirm])
 
   return <Layout>{error ? <Alert>{error}</Alert> : <Spinner label="Connecting GitHub..." />}</Layout>
 }
