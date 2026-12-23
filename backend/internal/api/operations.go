@@ -127,6 +127,17 @@ func (oh *OperationHandler) ExecutePlan(c *gin.Context)    { oh.createAndRun(c, 
 func (oh *OperationHandler) ExecuteApply(c *gin.Context)   { oh.createAndRun(c, "apply") }
 func (oh *OperationHandler) ExecuteDestroy(c *gin.Context) { oh.createAndRun(c, "destroy") }
 
+// roleFor is the role each operation needs on its Application.
+func roleFor(opType string) auth.Role {
+	switch opType {
+	case "plan":
+		return auth.RoleMember
+	case "apply":
+		return auth.RoleApprover
+	}
+	return auth.RoleAdmin
+}
+
 // createAndRun validates the request, persists a pending Operation record,
 // and kicks off the real `tofu` invocation in the background so the HTTP
 // request returns immediately; the frontend polls GetOperation for progress.
@@ -143,8 +154,15 @@ func (oh *OperationHandler) createAndRun(c *gin.Context, opType string) {
 		return
 	}
 	req.Application = strings.TrimSpace(req.Application)
+	if req.RepositoryID != c.Param("repo_id") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "repository_id is not the project of the URL"})
+		return
+	}
+	if !canUse(c, roleFor(opType), req.RepositoryID, req.Application, "Application not found") {
+		return
+	}
 	if req.Emergency {
-		if !auth.Role(c.GetString("role")).AtLeast(auth.RoleAdmin) {
+		if !accessFrom(c).IsAdmin() {
 			c.JSON(http.StatusForbidden, gin.H{"error": "only admins can run emergency operations"})
 			return
 		}
@@ -190,18 +208,35 @@ func (oh *OperationHandler) GetOperation(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Operation not found"})
 		return
 	}
+	if !canUse(c, auth.RoleReadOnly, operation.RepositoryID, operation.Application, "Operation not found") {
+		return
+	}
 	c.JSON(http.StatusOK, toOperationResponse(operation))
 }
 
+// ListOperations returns the latest operations the caller may see.
 func (oh *OperationHandler) ListOperations(c *gin.Context) {
-	operations, err := oh.operationStore.ListByRepository(c.Param("repo_id"), 50, 0)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list operations"})
-		return
-	}
-	responses := make([]*OperationResponse, 0, len(operations))
-	for _, op := range operations {
-		responses = append(responses, toOperationResponse(op))
+	const want, page = 50, 200
+	access, repoID := accessFrom(c), c.Param("repo_id")
+	responses := make([]*OperationResponse, 0, want)
+	for offset := 0; len(responses) < want; offset += page {
+		size := page
+		if access.CanProject(auth.RoleReadOnly, repoID) {
+			size = want // nothing to leave out
+		}
+		operations, err := oh.operationStore.ListByRepository(repoID, size, offset)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to list operations"})
+			return
+		}
+		for _, op := range operations {
+			if len(responses) < want && access.Can(auth.RoleReadOnly, repoID, op.Application) {
+				responses = append(responses, toOperationResponse(op))
+			}
+		}
+		if len(operations) < page {
+			break
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"operations": responses})
 }
@@ -215,7 +250,10 @@ func (oh *OperationHandler) ConfirmPlan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "plan not found"})
 		return
 	}
-	if plan.Emergency && !auth.Role(c.GetString("role")).AtLeast(auth.RoleAdmin) {
+	if !canUse(c, auth.RoleApprover, plan.RepositoryID, plan.Application, "plan not found") {
+		return
+	}
+	if plan.Emergency && !accessFrom(c).IsAdmin() {
 		c.JSON(http.StatusForbidden, gin.H{"error": "only admins can confirm an emergency plan"})
 		return
 	}
@@ -264,7 +302,10 @@ func (oh *OperationHandler) DiscardPlan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "plan not found"})
 		return
 	}
-	if plan.Emergency && !auth.Role(c.GetString("role")).AtLeast(auth.RoleAdmin) {
+	if !canUse(c, auth.RoleApprover, plan.RepositoryID, plan.Application, "plan not found") {
+		return
+	}
+	if plan.Emergency && !accessFrom(c).IsAdmin() {
 		c.JSON(http.StatusForbidden, gin.H{"error": "only admins can discard an emergency plan"})
 		return
 	}

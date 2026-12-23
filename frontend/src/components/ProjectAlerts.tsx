@@ -48,12 +48,15 @@ export function ProjectAlerts({
   project,
   map,
   isAdmin,
+  seesAll,
   onMapChange,
 }: {
   repoId: string
   project: Project | null
   map: ResourceMap | null | undefined
   isAdmin: boolean
+  /** The user sees the whole project: how its manifests are protected too. */
+  seesAll: boolean
   /** After a change that shows in the manifests' view (an override removed). */
   onMapChange: () => void
 }) {
@@ -65,11 +68,12 @@ export function ProjectAlerts({
   const button = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
+    if (!seesAll) return
     protectionAPI
       .get(repoId)
       .then(setProtection)
       .catch(() => setProtection(null))
-  }, [repoId])
+  }, [repoId, seesAll])
 
   useEffect(() => {
     integrationAPI.cloudAccounts().then(setAccounts).catch(() => undefined)

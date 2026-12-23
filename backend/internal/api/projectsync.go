@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
@@ -15,7 +16,8 @@ import (
 // (kind: Project) is a project's configuration. Whenever TowerCrane reads a
 // new commit of a repository (on connect, poll, webhook or Refresh), the
 // project is created or updated from that manifest: its name, its manifests
-// folder (where project.yaml lives) and its code repositories. Removing the
+// folder (where project.yaml lives), its code repositories and what GitHub
+// teams may do in it. Removing the
 // manifest removes the project (nothing in the cloud is touched). Cloud
 // accounts are only requested by the manifest: an admin authorizes each one.
 type ProjectSync struct {
@@ -23,11 +25,12 @@ type ProjectSync struct {
 	repoStore *db.RepositoryStore
 	snapshots *SnapshotStore
 	gh        *GitHubAccess
+	users     *db.UserStore
 	mu        sync.Mutex
 }
 
-func NewProjectSync(projects *db.ProjectStore, repoStore *db.RepositoryStore, snapshots *SnapshotStore, gh *GitHubAccess) *ProjectSync {
-	return &ProjectSync{projects: projects, repoStore: repoStore, snapshots: snapshots, gh: gh}
+func NewProjectSync(projects *db.ProjectStore, repoStore *db.RepositoryStore, snapshots *SnapshotStore, gh *GitHubAccess, users *db.UserStore) *ProjectSync {
+	return &ProjectSync{projects: projects, repoStore: repoStore, snapshots: snapshots, gh: gh, users: users}
 }
 
 // Sync applies a repository's Project manifest (from one of its commits).
@@ -47,6 +50,7 @@ func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
 				log.Printf("project: %s: %s was removed, project %q removed (the cloud is untouched)", repo.FullName, p.ManifestFile, p.Name)
 			}
 		}
+		ps.setTeams(repo, nil) // only a manifest gives them permissions
 		return
 	}
 
@@ -77,6 +81,23 @@ func (ps *ProjectSync) Sync(repo *models.Repository, files map[string]string) {
 	}
 	if created {
 		log.Printf("project: %s: project %q created from %s", repo.FullName, m.Name, pm.File)
+	}
+
+	loaded := manifest.LoadIn(files, pm.Layout())
+	if loaded.AccessErr != nil {
+		log.Printf("project: %s: %v (team permissions left as they were)", repo.FullName, loaded.AccessErr)
+		return
+	}
+	grants := make([]auth.Grant, 0, len(loaded.Access))
+	for _, a := range loaded.Access {
+		grants = append(grants, auth.Grant{Team: a.Team, Role: auth.Role(a.Role), Scope: auth.Scope{Group: a.Group, Application: a.Application}})
+	}
+	ps.setTeams(repo, grants)
+}
+
+func (ps *ProjectSync) setTeams(repo *models.Repository, grants []auth.Grant) {
+	if err := ps.users.SetProjectTeams(repo.ID, grants); err != nil {
+		log.Printf("project: %s: failed to store the team permissions: %v", repo.FullName, err)
 	}
 }
 

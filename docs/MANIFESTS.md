@@ -346,7 +346,7 @@ Two commits merged between two polls are planned together: a plan compares all t
 | Blocked by the policy | The plan shows why |
 | Every change `auto`, within the edit scope, not the first apply | Applied automatically |
 | Some change `reject` | Nothing is applied, not even its other changes; its dependents are skipped |
-| Otherwise | Waits in "Waiting for your yes" until an **approver or admin** confirms |
+| Otherwise | Waits in "Waiting for your yes" until an **approver** of that Application confirms |
 
 Confirming applies **exactly the saved plan**. It is refused if the branch moved on since the
 plan (commits with only [local states](#local-state-in-git) don't count), and the policy is re-checked first.
@@ -363,9 +363,9 @@ what blocked a plan), nothing happens until there is a new plan:
 
 | How | Who | Plans | If every change is `auto` |
 |---|---|---|---|
-| **Retry** or **Plan** in the rollout | admin | That Application, and the ones skipped because of another | Applied |
-| **Plan** in the Application | member | That Application | Waits for a "yes" |
-| **Refresh → Plan again** | member | Every Application of the project | Applied |
+| **Retry** or **Plan** in the rollout | approver of that Application | That Application, and the ones skipped because of another | Applied |
+| **Plan** in the Application | member of that Application | That Application | Waits for a "yes" |
+| **Refresh → Plan again** | approver of the whole project | Every Application of the project | Applied |
 | The next merge in the project | - | What it affects, and what hasn't ended well yet | Applied |
 
 ### Status of an Application
@@ -404,10 +404,13 @@ spec:
   cloudAccounts: [aws-prod]         # usable once merged (must exist in TowerCrane)
   engine: opentofu                  # optional: default engine of its Applications (see Engines)
   commitLocalState: false           # optional: commit local states to git (see State)
+  access:                           # optional: what GitHub teams may do (see Roles)
+    - team: acme/infra
+      role: approver
 ```
 
 - **Connecting** a repository with a Project manifest creates the project; every new commit of it
-  updates it (name, code repositories), and deleting the file removes the project (nothing in the
+  updates it (name, code repositories, team permissions), and deleting the file removes the project (nothing in the
   cloud is touched). Its name, folder and code repositories change only through a pull request.
 - **The manifests folder is where the file lives**: `project.yaml` at the root means the whole
   repository is configuration; `.towercrane/project.yaml` means `.towercrane/`. A repository has at most
@@ -696,7 +699,7 @@ spec:
 - Whether it is up comes from its latest successful apply or destroy, whoever ran it.
 - Times fire once. If TowerCrane was down: a late apply (more than 10 minutes) is skipped and recorded
   as missed; a late destroy always runs ("catch-up"), so nothing stays up longer than intended.
-- One run at a time per Job. "Run now" and "Destroy now" need an approver or admin.
+- One run at a time per Job. "Run now" and "Destroy now" need an approver of its Application.
 
 ## Rollouts and `dependsOn`
 
@@ -709,7 +712,7 @@ The rest show as **unchanged** (they count as done for their dependents); "Plan"
 and a forced Refresh plans everything. An Application starts only once its dependencies were applied or had no
 changes, so its plan already sees what they created. If a dependency fails, is rejected or
 discarded, its dependents are skipped. Admins can reorder Applications that don't depend on each
-other, pause, resume or retry them; `dependsOn` itself can only be bypassed in emergency mode.
+other, pause and resume them, and approvers can retry theirs; `dependsOn` itself can only be bypassed in emergency mode.
 An Application whose code was deleted is destroyed in its place in the rollout ("Code deleted"). Its dependents
 wait for the destroy, and removed units that used it are destroyed first (see
 [Removing things](#removing-things-code-vs-manifests)).
@@ -733,7 +736,8 @@ Application; the most specific wins:
   **Terragrunt** driving that engine.
 - An invalid `spec.engine` never falls back to the default: the Applications that take their engine from it
   are refused until it is fixed.
-- A commit that changes `project.yaml` plans the Applications that take their engine from it.
+- A commit that changes the engine in `project.yaml` plans the Applications that take it from there. Other changes in
+  that file (such as `access`) plan nothing.
 
 They run in a sandbox container per operation or,
 with the `local` runner, from the server's `PATH`.
@@ -751,16 +755,92 @@ runs with the Application's cloud account credentials and never inherits the ser
 
 ## Roles
 
+A permission says **who** has a **role** and **where**.
+
+| Who | Where their permissions are given |
+|---|---|
+| GitHub teams | In each project's `project.yaml`, with a pull request |
+| People outside those teams (invited, for example) | On the **Team** page, by an admin |
+| Admins | `TOWERCRANE_ADMINS` in the server config, or the Team page |
+
+Each role includes the one before:
+
 | Role | Can |
 |---|---|
-| member | View everything, run plans |
-| approver | Member + confirm plans (the "yes"), Run now / Destroy now on Jobs |
-| admin | Approver + connect repositories, manage cloud accounts, destroy, emergency mode and emergency account switch, manage users and integrations |
+| read-only | View Applications, plans, logs and rollouts |
+| member | Refresh, and run plans (they wait for a "yes") |
+| approver | Say "yes" or discard, apply, retry in the rollout, and run or destroy Jobs |
+| admin | Destroy, emergency mode, reorder and pause rollouts, connect repositories and cloud accounts, project settings, people and their permissions |
 
-A user's effective role is the **highest** of:
+### GitHub teams
 
-1. the role assigned in TowerCrane (Team page);
-2. the role of a mapped GitHub team (`org/team-slug`);
-3. `TOWERCRANE_ADMINS` in the server config (GitHub logins or emails).
+```yaml
+# project.yaml
+apiVersion: towercrane.io/v1alpha1
+kind: Project
+metadata:
+  name: platform
+spec:
+  access:
+    - team: acme/infra              # org/team-slug
+      role: approver                # the whole project
+    - team: acme/developers
+      role: approver
+      groups: [sandbox, qa]         # everything in these groups
+    - team: acme/developers
+      role: read-only
+      groups: [prod]
+    - team: acme/data
+      role: member
+      applications: [ecr]           # this Application, in all its groups
+```
 
-The last admin can't be demoted.
+| A rule with | Applies to |
+|---|---|
+| Neither `groups` nor `applications` | The whole project |
+| `groups` | All the Applications of those groups, also the ones added later |
+| `applications` | Those Applications, in every group they are in |
+| Both | Those Applications, only in those groups |
+
+For all of one group and only some Applications of another, write two rules. To let a team look at everything and approve
+in one group, give it `read-only` on the project and `approver` on the group.
+
+- **It applies once merged**, like the rest of the manifests. Removing a rule takes the permission away.
+- **Only teams of connected organizations count**: those where an admin installed the GitHub App. A team of any other
+  organization gets nothing, and the project's alerts say so. The repository itself can be in another account.
+- **Teams and their members are managed in GitHub.** TowerCrane reads who is in them when someone signs in
+  with GitHub, and every 15 minutes. Someone who signs in with a password has no teams. If the organization restricts
+  OAuth apps, [approve TowerCrane there](./GITHUB_OAUTH_SETUP.md#3-organization-access) first.
+- **With an error** (a group that doesn't exist, for example), the pull request's check fails (with
+  `TOWERCRANE_PR_CHECKS`). If it is merged anyway,
+  the project's alerts show it and the last valid permissions stay.
+- **Whoever can merge `project.yaml` can give permissions** on the project: protect it with `CODEOWNERS`.
+- The Team page shows what each team has and the file it comes from.
+
+**Admins are global**, so a project can't name them. The server config does, with GitHub logins, emails or teams:
+
+```
+TOWERCRANE_ADMINS=octocat,ana@example.com,@acme/infra
+```
+
+### People
+
+An admin gives a person a role on the Team page, or invites them with one: on everything, a project, or some of its
+groups and Applications. Choosing them works like `groups` and `applications` in `spec.access`.
+
+An invitation is a link that works once and expires after 7 days. The permissions it gives don't expire.
+
+Removing a person ends their session, and they can't sign in until they are invited again.
+
+### How permissions work
+
+- **They add up.** Someone in `acme/developers` approves in `sandbox` and only looks at `prod`. No permission takes away
+  what another one gives.
+- **People only see what they have a permission on.** Other projects, groups and Applications don't show up. A rollout
+  counts the ones left out, without their names.
+- **Without permissions**, someone can sign in but sees nothing until they get one.
+- **A person's permission on something renamed or deleted** gives nothing, and Team marks it.
+- **There is always an admin**: the last one can't be removed.
+
+Roles are about TowerCrane. Who can change the manifests and the code is decided in GitHub (branch protection and
+CODEOWNERS): a merged change with `apply: auto` is applied without a "yes" here.

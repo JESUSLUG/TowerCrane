@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/cloud"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/secrets"
@@ -150,8 +151,28 @@ func (h *IntegrationsHandler) ListCloudAccounts(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list cloud accounts"})
 		return
 	}
+	// Only admins see every account: the rest, the ones of the projects they
+	// have a permission on (the whole project).
+	access, visible := accessFrom(c), map[string]bool{}
+	if !access.IsAdmin() {
+		used, err := h.integrations.RepositoryCloudAccountIDs()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list cloud accounts"})
+			return
+		}
+		for project, ids := range used {
+			if access.CanProject(auth.RoleReadOnly, project) {
+				for _, id := range ids {
+					visible[id] = true
+				}
+			}
+		}
+	}
 	out := make([]cloudAccountDTO, 0, len(accounts))
 	for _, a := range accounts {
+		if !access.IsAdmin() && !visible[a.ID] {
+			continue
+		}
 		out = append(out, toCloudAccountDTO(a))
 	}
 	c.JSON(http.StatusOK, gin.H{"accounts": out})

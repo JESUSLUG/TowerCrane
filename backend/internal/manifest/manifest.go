@@ -1007,11 +1007,15 @@ func normalizeYAML(v any) any {
 // LoadResult is every Application instance and Group found in a
 // repository, plus the manifests that could not be loaded.
 type LoadResult struct {
-	Apps     []*Application
-	Groups   []*Group
-	Diagrams []*Diagram
-	Jobs     []*Job
-	Errors   []error
+	// Access is what the Project gives to GitHub teams, meaningful when
+	// AccessErr is nil (also reported in Errors).
+	Access    []TeamAccess
+	AccessErr error
+	Apps      []*Application
+	Groups    []*Group
+	Diagrams  []*Diagram
+	Jobs      []*Job
+	Errors    []error
 	// Warnings don't invalidate anything (e.g. a Diagram naming an
 	// Application that isn't in its group).
 	Warnings []error
@@ -1166,6 +1170,16 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 	}
 	res.checkGroups()
 	res.expand(apps)
+	if p, err := FindProject(files); err != nil {
+		res.AccessErr = err
+		if project.err == nil { // reported already
+			res.Errors = append(res.Errors, err)
+		}
+	} else if p != nil {
+		if res.Access, res.AccessErr = res.resolveAccess(p); res.AccessErr != nil {
+			res.Errors = append(res.Errors, res.AccessErr)
+		}
+	}
 	res.checkDependencies()
 	res.addPromotion()
 	res.checkDiagrams()

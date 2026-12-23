@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"log"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/tfmap"
@@ -127,6 +130,15 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 	// when the Application shows it.
 	layout := h.projects.Layout(repo.ID)
 	loaded := manifest.LoadIn(files, layout)
+	// Someone with a permission on part of the project only sees that part:
+	// other Applications and groups aren't even named.
+	who := accessFrom(c)
+	whole := who.CanProject(auth.RoleReadOnly, repo.ID)
+	sees := func(instance string) bool { return who.Can(auth.RoleReadOnly, repo.ID, instance) }
+	declared := loaded // everything, to find what is no longer declared
+	if !whole {
+		loaded = visiblePart(loaded, who, repo.ID)
+	}
 	// Which cloud account each Group / Application may use (cloudaccess.go).
 	access, err := newCloudAccess(repo, h.integrations, h.projects)
 	if err != nil {
@@ -203,12 +215,12 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		op, _ := h.operationStore.GetLatestByApplication(repo.ID, app.Metadata.Name)
 		applications = append(applications, application{
 			Name: app.Metadata.Name, Path: app.Spec.Source.Path, File: app.File, Apply: app.ApplyMode(),
-			App: app.App, Group: app.Group, Promotion: nonNilList(app.Promotion),
+			App: app.App, Group: app.Group, Promotion: visibleNames(app.Promotion, sees),
 			Lifecycle:    app.Spec.Lifecycle,
 			CloudAccount: app.CloudAccount, CloudAccountStatus: accountStatus(app.Group, app.CloudAccount),
 			EditAll:    app.Spec.EditScope.All,
 			Status:     statusForOperation(op),
-			DependsOn:  nonNilList(app.Spec.SyncPolicy.DependsOn),
+			DependsOn:  visibleNames(app.Spec.SyncPolicy.DependsOn, sees),
 			Manifest:   files[app.File],
 			Engine:     app.EngineName(),
 			Terragrunt: isTerragrunt(codeOf[app.Metadata.Name].files, app),
@@ -282,7 +294,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 	for _, g := range loaded.Groups {
 		out := group{
 			Name: g.Metadata.Name, File: g.File, Description: g.Spec.Description,
-			After: nonNilList(g.Spec.After), CloudAccount: g.Spec.CloudAccount,
+			After: visibleNames(g.Spec.After, func(n string) bool { return whole || loaded.Group(n) != nil }), CloudAccount: g.Spec.CloudAccount,
 			Instances: []string{}, Labels: g.Spec.Labels, Manifest: files[g.File],
 		}
 		st := access.resolve(g.Metadata.Name, g.Spec.CloudAccount, "")
@@ -306,10 +318,28 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 	for _, w := range loaded.Warnings {
 		manifestWarnings = append(manifestWarnings, w.Error())
 	}
+	if orgs, err := h.integrations.ConnectedOrgs(); err != nil {
+		log.Printf("map: %s: %v", repo.FullName, err)
+	} else {
+		warned := map[string]bool{}
+		for _, a := range loaded.Access {
+			if org, _, _ := strings.Cut(a.Team, "/"); !orgs[org] && !warned[a.Team] {
+				warned[a.Team] = true
+				manifestWarnings = append(manifestWarnings, "spec.access: "+a.Team+" gets no permissions: "+notConnected(a.Team)+
+					" (an admin installs the GitHub App there, in Integrations)")
+			}
+		}
+	}
 
 	manifestErrors := make([]string, 0, len(loaded.Errors))
 	for _, err := range loaded.Errors {
 		manifestErrors = append(manifestErrors, err.Error())
+	}
+	if !whole { // the details name other Applications
+		manifestWarnings = []string{}
+		if len(manifestErrors) > 0 {
+			manifestErrors = []string{"The project's manifests have errors. Someone with access to the whole project can see them."}
+		}
 	}
 
 	// Applied, but no manifest declares them any more (default branch
@@ -317,17 +347,17 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 	// one of them may still be declared there, so none is reported.
 	orphaned := []string{}
 	if branch == defaultBranch && len(loaded.Errors) == 0 {
-		orphaned = orphanedApps(h.operationStore, repo.ID, loaded)
+		orphaned = visibleNames(orphanedApps(h.operationStore, repo.ID, declared), sees)
 	}
 
 	// ?app=<name> shows only that Application's nodes.
 	nodes, edges := graph.Nodes, graph.Edges
-	if name := c.Query("app"); name != "" {
+	if name := c.Query("app"); name != "" || !whole {
 		keep := map[string]bool{}
 		nodes = nil
 		for _, n := range graph.Nodes {
 			for _, a := range n.Applications {
-				if a == name {
+				if a == name || name == "" {
 					keep[n.ID] = true
 					nodes = append(nodes, n)
 					break
@@ -355,7 +385,32 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		"commit_sha":        commitSHA,
 		"config_repo":       repo.FullName,
 		"read_at":           readAt,
+		"partial":           !whole,
 	})
+}
+
+// visiblePart keeps the Applications someone has a permission on, and their
+// groups.
+func visiblePart(all manifest.LoadResult, who auth.Access, project string) manifest.LoadResult {
+	out := manifest.LoadResult{Errors: all.Errors}
+	groups := map[string]bool{}
+	for _, a := range all.Apps {
+		if who.Can(auth.RoleReadOnly, project, a.Metadata.Name) {
+			out.Apps = append(out.Apps, a)
+			groups[a.Group] = true
+		}
+	}
+	for _, g := range all.Groups {
+		if groups[g.Metadata.Name] || who.CanGroup(auth.RoleReadOnly, project, g.Metadata.Name) {
+			out.Groups = append(out.Groups, g)
+		}
+	}
+	for _, j := range all.Jobs {
+		if who.Can(auth.RoleReadOnly, project, j.Instance()) {
+			out.Jobs = append(out.Jobs, j)
+		}
+	}
+	return out
 }
 
 func nonNilList(s []string) []string {

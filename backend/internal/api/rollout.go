@@ -100,6 +100,20 @@ func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manif
 	e.Advance(r.ID)
 }
 
+// Resume goes on with the rollouts a restart left halfway: what was running
+// is failed by now (see FailInterrupted), so its dependents are skipped, the
+// rest continues, and a rollout with nothing left ends.
+func (e *RolloutEngine) Resume() {
+	ids, err := e.store.Running()
+	if err != nil {
+		log.Printf("rollout: failed to resume after the restart: %v", err)
+		return
+	}
+	for _, id := range ids {
+		go e.Advance(id)
+	}
+}
+
 // Advance starts every item that is ready, one at a time in rollout order,
 // until nothing else can move. Plans run synchronously; an item waiting for
 // a "yes" doesn't hold back items that don't depend on it.

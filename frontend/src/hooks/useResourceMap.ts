@@ -38,6 +38,15 @@ function writeCache(key: string, map: ResourceMap) {
   }
 }
 
+function forgetMap(key: string) {
+  memory.delete(key)
+  try {
+    localStorage.removeItem(STORAGE_PREFIX + key)
+  } catch {
+    // nothing persisted
+  }
+}
+
 /** Forgets every cached map (on logout: another user may sign in next). */
 export function clearResourceMapCache() {
   memory.clear()
@@ -69,7 +78,12 @@ export function useResourceMap(repoId: string, app?: string) {
         setError(null)
       })
       .catch((err) => {
-        if (latestKey.current === key) setError(apiError(err, 'Failed to read the repository'))
+        // Deleted, or no longer visible to this user: the copy must not stay.
+        const gone = (err as { response?: { status?: number } })?.response?.status === 404
+        if (gone) forgetMap(key)
+        if (latestKey.current !== key) return
+        if (gone) setMap(null)
+        setError(apiError(err, 'Failed to read the repository'))
       })
       .finally(() => {
         if (latestKey.current === key) setRefreshing(false)

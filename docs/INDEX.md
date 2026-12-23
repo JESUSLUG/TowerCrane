@@ -4,7 +4,7 @@ Start with the [README](../README.md): what TowerCrane is and how to run it loca
 
 | Document | What it covers |
 |---|---|
-| [MANIFESTS.md](./MANIFESTS.md) | Project, Application, Group and Job manifests; the policy (`syncPolicy`, `editScope`) and roles |
+| [MANIFESTS.md](./MANIFESTS.md) | Project, Application, Group and Job manifests; the policy (`syncPolicy`, `editScope`) and roles (who can do what, and where) |
 | [GITHUB_APP_SETUP.md](./GITHUB_APP_SETUP.md) | The GitHub App, connecting repositories and cloud accounts |
 | [GITHUB_OAUTH_SETUP.md](./GITHUB_OAUTH_SETUP.md) | Optional "Sign in with GitHub" |
 | [RUNNER.md](./RUNNER.md) | Where plans and applies run: a sandbox container per operation, or local |

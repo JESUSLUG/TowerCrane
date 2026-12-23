@@ -2,17 +2,15 @@ import { clearResourceMapCache } from '../hooks/useResourceMap'
 import { clearProjectCache } from '../hooks/useProject'
 import { create } from 'zustand'
 import axios from 'axios'
-import type { Role, RoleSources } from '../lib/roles'
+import type { Access } from '../lib/roles'
 
-export interface User {
+export interface User extends Access {
   id: string
   github_id: number
   github_login: string
   email: string
   name: string
   avatar_url: string
-  role: Role
-  role_sources: RoleSources
 }
 
 interface AuthState {
@@ -88,3 +86,11 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 }))
+
+// The server no longer accepts this session (it ended, or an admin removed
+// the person): back to the sign-in page instead of a page that can't load.
+axios.interceptors.response.use(undefined, (err) => {
+  const { token, logout } = useAuthStore.getState()
+  if (token && err?.response?.status === 401 && err.config?.headers?.Authorization === `Bearer ${token}`) logout()
+  return Promise.reject(err)
+})

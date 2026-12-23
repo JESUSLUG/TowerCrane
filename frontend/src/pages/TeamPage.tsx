@@ -1,129 +1,161 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Check, Copy, KeyRound, Mail, Plus, Shield, Trash2, Users } from 'lucide-react'
+import { Check, Copy, KeyRound, Mail, Plus, Trash2, UserMinus, Users, X } from 'lucide-react'
 import { Layout } from '../components/Layout'
+import { GrantDialog } from '../components/GrantDialog'
+import { RoleBadge } from '../components/RoleBadge'
 import { GithubIcon } from '../components/ui/GithubIcon'
 import { Card, CardBody, CardHeader, CardTitle } from '../components/ui/Card'
 import { Button } from '../components/ui/Button'
-import { Badge, type Tone } from '../components/ui/Badge'
+import { Badge } from '../components/ui/Badge'
 import { Alert } from '../components/ui/Alert'
 import { Spinner } from '../components/ui/Spinner'
 import { EmptyState } from '../components/ui/EmptyState'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Avatar } from '../components/ui/Avatar'
-import { Input, Select } from '../components/ui/Field'
+import { CodeBlock } from '../components/ui/CodeBlock'
+import { Field, Input } from '../components/ui/Field'
 import { Dialog } from '../components/ui/Dialog'
 import { useConfirm } from '../components/ui/ConfirmDialog'
 import { toast } from '../lib/toast'
 import { useAuth } from '../hooks/useAuth'
-import { adminAPI, apiError, invitationAPI, type Invitation, type RoleMapping, type TeamUser } from '../api/admin'
-import { atLeast, roleDescriptions, roleLabels, type Role } from '../lib/roles'
+import { useAuthStore } from '../store/authStore'
+import { adminAPI, apiError, invitationAPI, type Invitation, type NewGrant, type Permission, type ProjectScope, type TeamUser } from '../api/admin'
+import { atLeast, roleDescriptions, roleLabels, roles, scopeLabel, type Grant, type Scope } from '../lib/roles'
 
-const roles: Role[] = ['member', 'approver', 'admin']
+/** Who the open dialog gives a role to. */
+type Target = { kind: 'user'; user: TeamUser } | { kind: 'invite' }
 
-const roleTone: Record<Role, Tone> = {
-  member: 'neutral',
-  approver: 'primary',
-  admin: 'solid',
-}
+const accessExample = `spec:
+  access:
+    - team: acme/infra
+      role: approver
+    - team: acme/developers
+      role: approver
+      groups: [sandbox, qa]`
 
+const displayName = (u: TeamUser) => u.name || u.github_login || u.email
+
+/**
+ * Who has which role, and where. People get theirs here; GitHub teams, in the
+ * project.yaml of each project, so here they are only shown.
+ */
 export function TeamPage() {
   const { user } = useAuth()
   const [users, setUsers] = useState<TeamUser[]>([])
-  const [mappings, setMappings] = useState<RoleMapping[]>([])
+  const [permissions, setPermissions] = useState<Permission[]>([])
+  const [adminTeams, setAdminTeams] = useState<string[]>([])
+  const [projects, setProjects] = useState<ProjectScope[]>([])
+  const [invitations, setInvitations] = useState<Invitation[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [savingUser, setSavingUser] = useState<string | null>(null)
 
-  const [team, setTeam] = useState('')
-  const [teamRole, setTeamRole] = useState<Role>('approver')
-  const [savingMapping, setSavingMapping] = useState(false)
-
-  const [invitations, setInvitations] = useState<Invitation[]>([])
-  const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteRole, setInviteRole] = useState<Role>('member')
-  const [inviting, setInviting] = useState(false)
+  const [target, setTarget] = useState<Target | null>(null)
+  const [email, setEmail] = useState('')
   const [inviteLink, setInviteLink] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const confirm = useConfirm()
 
+  const isAdmin = atLeast(user?.role, 'admin')
+  const load = useCallback(
+    () =>
+      Promise.all([adminAPI.listUsers(), adminAPI.listPermissions(), adminAPI.listScopes(), invitationAPI.list()])
+        .then(([u, p, s, i]) => {
+          setUsers(u)
+          setPermissions(p.permissions)
+          setAdminTeams(p.admin_teams)
+          setProjects(s)
+          setInvitations(i)
+          setError(null)
+        })
+        .catch((err) => setError(apiError(err, 'Failed to load the team')))
+        .finally(() => setLoading(false)),
+    []
+  )
   useEffect(() => {
-    Promise.all([adminAPI.listUsers(), adminAPI.listRoleMappings(), invitationAPI.list()])
-      .then(([u, m, i]) => {
-        setUsers(u)
-        setMappings(m)
-        setInvitations(i)
-      })
-      .catch((err) => setError(apiError(err, 'Failed to load the team')))
-      .finally(() => setLoading(false))
-  }, [])
+    if (isAdmin) load()
+  }, [isAdmin, load])
 
-  if (user && !atLeast(user.role, 'admin')) {
+  if (user && !isAdmin) {
     return <Navigate to="/dashboard" replace />
   }
 
-  const displayName = (u: TeamUser) => u.name || u.github_login || u.email
+  const where = (s: Scope) => scopeLabel(s, (id) => projects.find((p) => p.project_id === id)?.name)
 
-  const changeRole = async (target: TeamUser, role: Role | '') => {
-    // Taking away your own admin role locks you out of this page.
-    if (
-      target.id === user?.id &&
-      target.role_sources.local === 'admin' &&
-      role !== 'admin' &&
-      !(await confirm({
-        title: 'Remove your own admin role?',
-        description:
-          'You may lose access to Team and Integrations right away, unless a GitHub team or the server config still makes you an admin.',
-        confirmLabel: 'Change my role',
-        tone: 'danger',
-      }))
-    ) {
+  // Your own permissions may have changed too: the rest of the app follows them.
+  const reload = async () => {
+    await useAuthStore.getState().fetchCurrentUser()
+    if (atLeast(useAuthStore.getState().user?.role, 'admin')) await load()
+  }
+
+  const open = (next: Target) => {
+    setEmail('')
+    setTarget(next)
+  }
+
+  const confirmOwnAdmin = () =>
+    confirm({
+      title: 'Remove your own admin role?',
+      description: 'You lose access to Team and Integrations right away, unless a GitHub team or the server config still makes you an admin.',
+      confirmLabel: 'Change my role',
+      tone: 'danger',
+    })
+
+  const give = async (grant: NewGrant) => {
+    if (!target) return
+    if (target.kind === 'invite') {
+      const res = await invitationAPI.create(email, grant)
+      setInvitations((list) => [res.invitation, ...list])
+      setCopied(false)
+      setInviteLink(res.invite_url)
+      setTarget(null)
       return
     }
-    setSavingUser(target.id)
+    // A role on the same place replaces the one there: here, your own admin.
+    if (target.user.id === user?.id && !grant.project_id && grant.role !== 'admin') {
+      const isOwnAdmin = permissions.some((p) => p.user_id === user.id && p.role === 'admin')
+      if (isOwnAdmin && !(await confirmOwnAdmin())) return
+    }
+    const given = await adminAPI.setPermission(target.user.id, grant)
+    setTarget(null)
+    toast.success(`${displayName(target.user)} is now ${roleLabels[grant.role]} · ${given.map(where).join(', ')}`)
+    await reload()
+  }
+
+  const remove = async (p: Permission, name: string) => {
+    const own = p.user_id === user?.id && p.role === 'admin'
+    const ok = own
+      ? await confirmOwnAdmin()
+      : await confirm({
+          title: 'Remove this permission?',
+          description: `${name} stops being ${roleLabels[p.role]} on ${where(p)} right away. Other permissions stay.`,
+          confirmLabel: 'Remove permission',
+          tone: 'danger',
+        })
+    if (!ok) return
     try {
-      const updated = await adminAPI.setUserRole(target.id, role)
-      setUsers((list) => list.map((u) => (u.id === updated.id ? { ...u, ...updated } : u)))
-      toast.success(`${displayName(target)} is now ${roleLabels[updated.role]}`)
+      await adminAPI.deletePermission(p.id)
+      toast.success('Permission removed')
+      await reload()
     } catch (err) {
-      toast.error(apiError(err, 'Failed to update the role'))
-    } finally {
-      setSavingUser(null)
+      toast.error(apiError(err, 'Failed to remove the permission'))
     }
   }
 
-  const addMapping = async (e: FormEvent) => {
-    e.preventDefault()
-    setSavingMapping(true)
+  const removePerson = async (u: TeamUser) => {
+    const ok = await confirm({
+      title: `Remove ${displayName(u)}?`,
+      description: 'Their session ends now and they can\'t sign in again until an admin invites them. What they did stays in the history.',
+      confirmLabel: 'Remove person',
+      tone: 'danger',
+    })
+    if (!ok) return
     try {
-      const m = await adminAPI.upsertRoleMapping(team, teamRole)
-      setMappings((list) =>
-        [...list.filter((x) => x.id !== m.id), m].sort((a, b) =>
-          `${a.github_org}/${a.team_slug}`.localeCompare(`${b.github_org}/${b.team_slug}`)
-        )
-      )
-      setTeam('')
-      toast.success(`@${m.github_org}/${m.team_slug} now grants ${roleLabels[m.role]}`)
+      await adminAPI.removeUser(u.id)
+      toast.success(`${displayName(u)} removed`)
+      await load()
     } catch (err) {
-      toast.error(apiError(err, 'Failed to save the team mapping'))
-    } finally {
-      setSavingMapping(false)
-    }
-  }
-
-  const invite = async (e: FormEvent) => {
-    e.preventDefault()
-    setInviting(true)
-    setCopied(false)
-    try {
-      const res = await invitationAPI.create(inviteEmail, inviteRole)
-      setInviteLink(res.invite_url)
-      setInvitations((list) => [res.invitation, ...list])
-      setInviteEmail('')
-    } catch (err) {
-      toast.error(apiError(err, 'Failed to create the invitation'))
-    } finally {
-      setInviting(false)
+      toast.error(apiError(err, 'Failed to remove this person'))
     }
   }
 
@@ -157,37 +189,41 @@ export function TeamPage() {
 
   const pendingInvitations = invitations.filter((i) => !i.accepted_at && new Date(i.expires_at).getTime() > Date.now())
 
-  const removeMapping = async (m: RoleMapping) => {
-    const ok = await confirm({
-      title: `Remove @${m.github_org}/${m.team_slug}?`,
-      description: `Its members stop getting the ${roleLabels[m.role]} role from this team right away.`,
-      confirmLabel: 'Remove mapping',
-      tone: 'danger',
-    })
-    if (!ok) return
-    try {
-      await adminAPI.deleteRoleMapping(m.id)
-      setMappings((list) => list.filter((x) => x.id !== m.id))
-      toast.success(`Mapping @${m.github_org}/${m.team_slug} removed`)
-    } catch (err) {
-      toast.error(apiError(err, 'Failed to delete the team mapping'))
-    }
-  }
-
-  const roleOptions = roles.map((r) => (
-    <option key={r} value={r}>
-      {roleLabels[r]}
-    </option>
-  ))
+  const teamPermissions = permissions.filter((p) => p.team)
+  const missing = permissions.filter((p) => p.missing).length
 
   return (
     <Layout>
       <PageHeader
         title="Team"
-        description="A user's role is the highest one granted by TowerCrane, a GitHub team, or the server's TOWERCRANE_ADMINS list."
+        description="Who can do what, and where. Permissions add up: a person has their own and the ones of their GitHub teams."
       />
 
       {error && <Alert className="mb-6">{error}</Alert>}
+      {missing > 0 && (
+        <Alert tone="attention" className="mb-6">
+          {missing === 1 ? 'One permission gives' : `${missing} permissions give`} nothing. The reason is next to{' '}
+          {missing === 1 ? 'it' : 'each one'} below.
+        </Alert>
+      )}
+
+      <GrantDialog
+        open={target !== null}
+        title={
+          target?.kind === 'user' ? `Give ${displayName(target.user)} a role` : 'Invite someone'
+        }
+        description={target?.kind === 'invite' ? 'You get a link to send them. They start with this role; you can give them more later.' : undefined}
+        submitLabel={target?.kind === 'invite' ? 'Create invite link' : 'Give role'}
+        projects={projects}
+        onSubmit={give}
+        onClose={() => setTarget(null)}
+      >
+        {target?.kind === 'invite' && (
+          <Field label="Email">
+            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" required data-autofocus />
+          </Field>
+        )}
+      </GrantDialog>
 
       <Dialog
         open={inviteLink !== null}
@@ -209,10 +245,10 @@ export function TeamPage() {
         </div>
       </Dialog>
 
-      <div className="mb-6 grid grid-cols-1 gap-3 md:grid-cols-3">
+      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {roles.map((r) => (
           <div key={r} className="rounded-xl border border-line bg-surface px-4 py-3">
-            <Badge tone={roleTone[r]}>{roleLabels[r]}</Badge>
+            <RoleBadge role={r} />
             <p className="mt-2 text-xs text-muted">{roleDescriptions[r]}</p>
           </div>
         ))}
@@ -224,113 +260,147 @@ export function TeamPage() {
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle title="Users" />
+              <CardTitle title="People" />
             </CardHeader>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-line bg-canvas text-left text-xs uppercase tracking-wide text-muted">
-                    <th className="px-6 py-3 font-medium">User</th>
-                    <th className="px-6 py-3 font-medium">Effective role</th>
-                    <th className="px-6 py-3 font-medium">Granted by</th>
-                    <th className="px-6 py-3 font-medium">TowerCrane role</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {users.map((u) => (
-                    <tr key={u.id} className="border-b border-line last:border-0">
-                      <td className="px-6 py-3">
-                        <div className="flex items-center gap-2.5">
-                          <Avatar src={u.avatar_url} name={u.name || u.github_login || u.email} className="h-7 w-7" />
-                          <div className="min-w-0">
-                            <p className="truncate font-medium text-ink">{u.name || u.github_login || u.email}</p>
-                            <p className="truncate text-xs text-muted">{u.github_login ? `@${u.github_login}` : u.email}</p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-3">
-                        <Badge tone={roleTone[u.role]}>{roleLabels[u.role]}</Badge>
-                      </td>
-                      <td className="px-6 py-3">
-                        <div className="flex flex-wrap gap-1">
-                          {u.role_sources.bootstrap && (
-                            <Badge tone="neutral" title="Listed in TOWERCRANE_ADMINS on the server">
-                              <KeyRound className="h-3 w-3" /> Server config
-                            </Badge>
-                          )}
-                          {u.role_sources.github && (
-                            <Badge tone="neutral" title="Granted by a GitHub team mapping">
-                              <GithubIcon className="h-3 w-3" /> {roleLabels[u.role_sources.github]}
-                            </Badge>
-                          )}
-                          {u.role_sources.local && (
-                            <Badge tone="neutral" title="Assigned in TowerCrane">
-                              <Shield className="h-3 w-3" /> {roleLabels[u.role_sources.local]}
-                            </Badge>
-                          )}
-                          {!u.role_sources.bootstrap && !u.role_sources.github && !u.role_sources.local && (
-                            <span className="text-xs text-muted">Default</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-6 py-3">
-                        <Select
-                          aria-label={`TowerCrane role of ${displayName(u)}`}
-                          className="w-36"
-                          value={u.role_sources.local}
-                          disabled={savingUser === u.id}
-                          onChange={(e) => changeRole(u, e.target.value as Role | '')}
-                        >
-                          <option value="">None</option>
-                          {roleOptions}
-                        </Select>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="divide-y divide-line">
+              {users.map((u) => {
+                const own = permissions.filter((p) => p.user_id === u.id)
+                const fromTeams = u.permissions.filter((p) => p.team)
+                return (
+                  <li key={u.id} aria-label={displayName(u)} className="flex flex-col gap-3 px-6 py-4 lg:flex-row lg:items-start">
+                    <div className="flex min-w-0 items-center gap-2.5 lg:w-60 lg:flex-shrink-0">
+                      <Avatar src={u.avatar_url} name={displayName(u)} className="h-7 w-7" />
+                      <div className="min-w-0 text-sm">
+                        <p className="truncate font-medium text-ink">{displayName(u)}</p>
+                        <p className="truncate text-xs text-muted">{u.github_login ? `@${u.github_login}` : u.email}</p>
+                      </div>
+                    </div>
+                    <ul className="min-w-0 flex-1 space-y-1.5 text-sm">
+                      {u.bootstrap && (
+                        <PermissionLine grant={{ role: 'admin' }} where="Everything">
+                          <Badge tone="neutral" title="Listed in TOWERCRANE_ADMINS on the server, or in a team that is">
+                            <KeyRound className="h-3 w-3" /> Server config
+                          </Badge>
+                        </PermissionLine>
+                      )}
+                      {own.map((p) => (
+                        <PermissionLine key={p.id} grant={p} where={where(p)} missing={p.missing}>
+                          <button
+                            type="button"
+                            onClick={() => remove(p, displayName(u))}
+                            aria-label={`Remove ${roleLabels[p.role]} on ${where(p)} from ${displayName(u)}`}
+                            title="Remove permission"
+                            className="rounded p-1 text-muted transition hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </PermissionLine>
+                      ))}
+                      {fromTeams.map((p, i) => (
+                        <PermissionLine key={i} grant={p} where={where(p)}>
+                          <Badge tone="neutral" title="From a GitHub team">
+                            <GithubIcon className="h-3 w-3" /> @{p.team}
+                          </Badge>
+                        </PermissionLine>
+                      ))}
+                      {!u.role && <li className="text-xs text-muted">No permissions: can sign in, but sees nothing.</li>}
+                    </ul>
+                    <div className="flex flex-shrink-0 items-center gap-1">
+                      <Button size="sm" variant="secondary" onClick={() => open({ kind: 'user', user: u })} aria-label={`Give ${displayName(u)} a role`}>
+                        <Plus className="h-4 w-4" /> Give role
+                      </Button>
+                      {u.id !== user?.id && !u.bootstrap && (
+                        <Button size="sm" variant="ghost" onClick={() => removePerson(u)} aria-label={`Remove ${displayName(u)}`} title="Remove person">
+                          <UserMinus className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
           </Card>
 
           <Card>
             <CardHeader>
               <CardTitle
+                icon={<GithubIcon className="h-5 w-5" />}
+                title="GitHub teams"
+                description={
+                  <>
+                    Each project gives its roles to teams in its <code className="font-mono">project.yaml</code>, with a pull request. Changes of
+                    members in GitHub arrive within 15 minutes.
+                  </>
+                }
+              />
+            </CardHeader>
+            <CardBody>
+              {teamPermissions.length === 0 && adminTeams.length === 0 ? (
+                <EmptyState
+                  icon={Users}
+                  title="No teams yet"
+                  description="Give them a role in a project.yaml and merge it:"
+                  action={<CodeBlock content={accessExample} className="text-left" />}
+                />
+              ) : (
+                <ul className="divide-y divide-line rounded-lg border border-line">
+                  {adminTeams.map((t) => (
+                    <TeamRow key={t} team={t} grant={{ role: 'admin' }} where="Everything">
+                      <span className="text-xs text-muted">Server config</span>
+                    </TeamRow>
+                  ))}
+                  {teamPermissions.map((p) => (
+                    <TeamRow key={p.id} team={p.team ?? ''} grant={p} where={where(p)} missing={p.missing}>
+                      {p.project_id ? (
+                        p.url && (
+                          <a href={p.url} target="_blank" rel="noreferrer" className="font-mono text-xs text-primary hover:underline">
+                            {p.file}
+                          </a>
+                        )
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => remove(p, `@${p.team}`)}
+                          aria-label={`Remove ${roleLabels[p.role]} on ${where(p)} from @${p.team}`}
+                          title="Remove permission"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </TeamRow>
+                  ))}
+                </ul>
+              )}
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <CardTitle
                 icon={<Mail className="h-5 w-5 text-primary" />}
                 title="Invitations"
                 description="People outside your connected GitHub organizations can only join with an invitation. Links are single-use and expire after 7 days."
               />
+              <Button onClick={() => open({ kind: 'invite' })} className="flex-shrink-0">
+                <Plus className="h-4 w-4" /> Invite someone
+              </Button>
             </CardHeader>
-            <CardBody className="space-y-4">
-              <form onSubmit={invite} className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  type="email"
-                  aria-label="Email to invite"
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  placeholder="name@company.com"
-                  required
-                  className="flex-1"
-                />
-                <Select aria-label="Role" className="sm:w-36" value={inviteRole} onChange={(e) => setInviteRole(e.target.value as Role)}>
-                  {roleOptions}
-                </Select>
-                <Button type="submit" loading={inviting}>
-                  {!inviting && <Plus className="h-4 w-4" />}
-                  Create invite link
-                </Button>
-              </form>
-
-
-              {pendingInvitations.length > 0 && (
+            {pendingInvitations.length > 0 && (
+              <CardBody>
                 <ul className="divide-y divide-line rounded-lg border border-line">
                   {pendingInvitations.map((inv) => (
-                    <li key={inv.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
+                    <li key={inv.id} className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                       <div className="min-w-0">
                         <p className="truncate text-sm text-ink">{inv.email}</p>
                         <p className="text-xs text-muted">Expires {new Date(inv.expires_at).toLocaleDateString()}</p>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <Badge tone={roleTone[inv.role]}>{roleLabels[inv.role]}</Badge>
+                      <div className="flex items-center justify-between gap-2">
+                        <ul className="space-y-1.5 text-sm">
+                          {inv.permissions.map((g, i) => (
+                            <PermissionLine key={i} grant={g} where={where(g)} />
+                          ))}
+                        </ul>
                         <Button
                           variant="ghost"
                           size="sm"
@@ -344,70 +414,34 @@ export function TeamPage() {
                     </li>
                   ))}
                 </ul>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle
-                icon={<GithubIcon className="h-5 w-5" />}
-                title="GitHub team mappings"
-                description="Members of these teams get the role when they sign in with GitHub. Removing a mapping takes effect immediately."
-              />
-            </CardHeader>
-            <CardBody className="space-y-4">
-              <form onSubmit={addMapping} className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  aria-label="GitHub team"
-                  value={team}
-                  onChange={(e) => setTeam(e.target.value)}
-                  placeholder="org/team-slug, e.g. acme/infra-admins"
-                  mono
-                  className="flex-1"
-                />
-                <Select aria-label="Role" className="sm:w-36" value={teamRole} onChange={(e) => setTeamRole(e.target.value as Role)}>
-                  {roleOptions}
-                </Select>
-                <Button type="submit" loading={savingMapping} disabled={!team.trim()}>
-                  {!savingMapping && <Plus className="h-4 w-4" />}
-                  Add mapping
-                </Button>
-              </form>
-
-              {mappings.length === 0 ? (
-                <EmptyState
-                  icon={Users}
-                  title="No team mappings"
-                  description="Map a GitHub team to a role so its members get it automatically. Tip: use the same team you list in CODEOWNERS."
-                />
-              ) : (
-                <ul className="divide-y divide-line rounded-lg border border-line">
-                  {mappings.map((m) => (
-                    <li key={m.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                      <span className="font-mono text-sm text-ink">
-                        @{m.github_org}/{m.team_slug}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Badge tone={roleTone[m.role]}>{roleLabels[m.role]}</Badge>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => removeMapping(m)}
-                          aria-label={`Remove mapping @${m.github_org}/${m.team_slug}`}
-                          title="Remove mapping"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </CardBody>
+              </CardBody>
+            )}
           </Card>
         </div>
       )}
     </Layout>
+  )
+}
+
+function TeamRow({ team, children, ...line }: { team: string; grant: Grant; where: string; missing?: string; children?: React.ReactNode }) {
+  return (
+    <li className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+      <span className="min-w-0 break-all font-mono text-sm text-ink">@{team}</span>
+      <ul className="text-sm">
+        <PermissionLine {...line}>{children}</PermissionLine>
+      </ul>
+    </li>
+  )
+}
+
+/** "Approver  platform / sandbox", plus what comes after it. */
+function PermissionLine({ grant, where, missing, children }: { grant: Grant; where: string; missing?: string; children?: React.ReactNode }) {
+  return (
+    <li className="flex flex-wrap items-center gap-2">
+      <RoleBadge role={grant.role} />
+      <span className="text-ink">{where}</span>
+      {missing && <Badge tone="attention">{missing}</Badge>}
+      {children}
+    </li>
   )
 }

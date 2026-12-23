@@ -44,7 +44,7 @@ function when(iso?: string) {
  * scheduled times or on demand and destroys later, through the usual
  * plan/apply/destroy.
  */
-export function JobsPanel({ repoId, group, canRun }: { repoId: string; group: string; canRun: boolean }) {
+export function JobsPanel({ repoId, group, canRun }: { repoId: string; group: string; canRun: (application: string) => boolean }) {
   const [jobs, setJobs] = useState<Job[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -135,7 +135,7 @@ export function JobsPanel({ repoId, group, canRun }: { repoId: string; group: st
                   </span>
                 }
               />
-              {canRun && job.manual && (
+              {canRun(job.application) && job.manual && (
                 <div className="flex flex-shrink-0 gap-2">
                   <Button
                     size="sm"

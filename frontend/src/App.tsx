@@ -20,6 +20,7 @@ import { ApplicationsPage } from './pages/ApplicationsPage'
 import { ApplicationPage } from './pages/ApplicationPage'
 import { GroupPage } from './pages/GroupPage'
 import { ProjectsPage } from './pages/ProjectsPage'
+import { NoAccessPage } from './pages/NoAccessPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -48,7 +49,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
       </div>
     )
   }
-  return isAuthenticated ? <>{children}</> : <Navigate to="/" replace />
+  if (!isAuthenticated) return <Navigate to="/" replace />
+  return user?.role ? <>{children}</> : <NoAccessPage />
 }
 
 function AppContent() {

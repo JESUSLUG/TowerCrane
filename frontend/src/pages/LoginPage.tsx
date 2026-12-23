@@ -19,6 +19,7 @@ const SIGN_IN_ERRORS: Record<string, string> = {
   invitation_email: 'This invitation is for another email. Sign in with a GitHub account that has that email verified.',
   invitation_used: 'This invitation was already used.',
   not_member: 'Your GitHub account is not a member of an organization connected to TowerCrane. Ask an admin for an invitation.',
+  removed: 'An admin removed your access to TowerCrane. Ask an admin for a new invitation.',
   account_failed: 'Failed to create your account.',
   signin_failed: 'Failed to sign you in.',
 }

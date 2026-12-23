@@ -23,6 +23,9 @@ import (
 //	    - acme/apps
 //	  cloudAccounts: [aws-prod]    # usable once merged (they must exist in TowerCrane)
 //	  engine: opentofu             # default engine of its Applications
+//	  access:                      # what GitHub teams may do (see AccessRule)
+//	    - team: acme/infra
+//	      role: approver
 //
 // Where the file lives is the project's manifests folder: project.yaml at
 // the root means the whole repository is configuration; in .towercrane/ it
@@ -53,6 +56,8 @@ type ProjectSpec struct {
 	// CommitLocalState makes TowerCrane commit the local states of the
 	// project's Applications, through a pull request it merges.
 	CommitLocalState bool `yaml:"commitLocalState" json:"commitLocalState,omitempty"`
+	// Access gives GitHub teams a role in the project.
+	Access []AccessRule `yaml:"access" json:"access,omitempty"`
 }
 
 // Layout is the manifests folder the Project manifest defines: its own
@@ -107,6 +112,11 @@ func ParseProject(file string, content []byte) (*ProjectManifest, error) {
 			return nil, fmt.Errorf("%s: spec.cloudAccounts: empty or repeated name %q", file, a)
 		}
 		seenAcct[a] = true
+	}
+	for i := range p.Spec.Access {
+		if err := p.Spec.Access[i].check(); err != nil {
+			return nil, fmt.Errorf("%s: spec.access[%d]: %w", file, i, err)
+		}
 	}
 	return &p, nil
 }

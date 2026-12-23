@@ -97,8 +97,9 @@ To block the memory instead of asking, see [the full example](./docs/MANIFESTS.m
   A `terragrunt.hcl` in the path runs it through Terragrunt. See [Engines](#engines).
 - **Pull request comments** (optional): a merged pull request says when its plan waits for approval and when it
   finished, with links. See [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md#comments-on-merged-pull-requests).
-- **Access**: email/password or GitHub sign-in; roles member, approver and admin; credentials encrypted at
-  rest. Admin-only emergency mode is recorded as EMERGENCY.
+- **Access**: email/password or GitHub sign-in; roles (read-only, member, approver, admin) on projects, groups or
+  Applications: GitHub teams get them in `project.yaml`, invited people on the Team page ([Roles](./docs/MANIFESTS.md#roles)); credentials encrypted
+  at rest. Admin-only emergency mode is recorded as EMERGENCY.
 - **Web UI**: groups, Applications (logs, operations, manifest), a page per operation, team, integrations and a
   project alerts bell. Open pages follow new commits, plans and approvals on their own.
 
@@ -140,7 +141,7 @@ cd frontend && npm install && npm run dev   # UI on http://localhost:5173
 |---|---|
 | `JWT_SECRET` | `openssl rand -base64 48` |
 | `TOWERCRANE_ENCRYPTION_KEY` | `openssl rand -base64 32` |
-| `TOWERCRANE_ADMINS` | your GitHub login or email |
+| `TOWERCRANE_ADMINS` | your GitHub login or email, or a team (`@org/team-slug`) |
 | `GITHUB_APP_*` | [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md) |
 | `GITHUB_CLIENT_*` (optional) | [docs/GITHUB_OAUTH_SETUP.md](./docs/GITHUB_OAUTH_SETUP.md) |
 

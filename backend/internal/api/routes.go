@@ -25,7 +25,6 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	gh := NewGitHubAccess(app, userStore)
 
 	authHandler := NewAuthHandler(userStore, integrationStore, gh)
-	onboardingHandler := NewOnboardingHandler(userStore, integrationStore)
 	repoHandler := NewRepositoryHandler(repoStore, userStore, integrationStore, gh)
 	operationHandler := NewOperationHandler(operationStore, repoStore, userStore, integrationStore, gh)
 	operationHandler.runner = mustRunner(database)
@@ -33,11 +32,14 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	rolloutStore := db.NewRolloutStore(database)
 	rollouts := NewRolloutEngine(operationHandler, rolloutStore, repoStore)
 	rolloutHandler := NewRolloutHandler(rolloutStore, rollouts)
-	adminHandler := NewAdminHandler(userStore)
 	integrationsHandler := NewIntegrationsHandler(integrationStore, repoStore, gh)
 	// What TowerCrane last read of every repository (see snapshots.go).
 	snapshots := NewSnapshotStore()
 	projectStore := db.NewProjectStore(database, repoStore)
+	scopes := &scopeCatalog{projects: projectStore, snapshots: snapshots}
+	onboardingHandler := NewOnboardingHandler(userStore, integrationStore, scopes)
+	adminHandler := NewAdminHandler(userStore, scopes)
+	go NewTeamSync(userStore).Run(context.Background())
 	mapHandler := NewMapHandler(repoStore, userStore, operationStore, integrationStore, gh, snapshots, projectStore)
 	operationHandler.projects = projectStore
 	repoHandler.projects = projectStore
@@ -45,12 +47,14 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 		rollouts.announce = NewPRCommenter(repoStore, projectStore, gh).Announce
 	}
 	// Projects come from Project manifests (kind: Project).
-	projectSync := NewProjectSync(projectStore, repoStore, snapshots, gh)
+	projectSync := NewProjectSync(projectStore, repoStore, snapshots, gh, userStore)
 	snapshots.onNew = projectSync.Sync
 	repoHandler.onConnected = projectSync.Connected
 	projectHandler := NewProjectHandler(projectStore, repoStore, integrationStore)
 	overrideHandler := NewOverrideHandler(repoStore, userStore, integrationStore, projectStore, snapshots, gh)
 	webhookHandler := NewWebhookHandler(repoStore, userStore, integrationStore, operationHandler, rollouts, prChecker, gh, snapshots, projectStore)
+
+	rollouts.Resume()
 
 	// Polling makes webhooks optional; with both, webhooks react instantly
 	// and polling catches anything a lost delivery missed.
@@ -90,66 +94,74 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 		// of a user session - see internal/api/webhook.go)
 		api.POST("/webhooks/github", webhookHandler.HandleGitHubPush)
 
-		// Protected routes. Roles (see internal/auth/roles.go):
-		//   member   - view everything, run plans
-		//   approver - member + confirm applies
-		//   admin    - approver + connect repos, approve policy changes,
-		//              destroy, manage users and team mappings
+		// Protected routes. Permissions are who + role + where (see
+		// internal/auth/access.go), so most routes need a role on the project or
+		// the Application they are about:
+		//   somewhere  on any part of the project; the handler only shows it
+		//   whole      on the whole project
+		//   signedIn   the handler decides (it checks one Application, or
+		//              lists only what the caller sees)
+		//   admin      global
+		// routes_test.go fails for a route missing from its table.
 		protected := api.Group("")
-		protected.Use(AuthMiddleware(), RoleMiddleware(userStore))
+		protected.Use(AuthMiddleware(), AccessMiddleware(userStore))
 		{
-			member := protected
-			approver := protected.Group("", RequireRole(auth.RoleApprover))
-			admin := protected.Group("", RequireRole(auth.RoleAdmin))
+			signedIn := protected
+			somewhere := func(min auth.Role) gin.HandlerFunc { return requireSomewhere("repo_id", min) }
+			whole := func(min auth.Role) gin.HandlerFunc { return requireProject("repo_id", min) }
+			admin := protected.Group("", RequireAdmin)
 
 			// User routes
-			member.GET("/user", authHandler.GetCurrentUser)
-			member.POST("/auth/logout", authHandler.Logout)
+			signedIn.GET("/user", authHandler.GetCurrentUser)
+			signedIn.POST("/auth/logout", authHandler.Logout)
 
 			// Repository routes
-			member.GET("/repositories", repoHandler.ListConnectedRepositories)
-			member.GET("/repositories/:repo_id/branches", repoHandler.GetRepositoryBranches)
-			member.GET("/repositories/:repo_id/map", mapHandler.GetResourceMap)
-			member.POST("/repositories/:repo_id/refresh", refreshHandler(repoStore, poller))
+			signedIn.GET("/repositories", repoHandler.ListConnectedRepositories)
+			signedIn.GET("/repositories/:repo_id/branches", somewhere(auth.RoleReadOnly), repoHandler.GetRepositoryBranches)
+			signedIn.GET("/repositories/:repo_id/map", somewhere(auth.RoleReadOnly), mapHandler.GetResourceMap)
+			signedIn.GET("/repositories/:repo_id/protection", whole(auth.RoleReadOnly), repoHandler.GetProtection)
+			signedIn.POST("/repositories/:repo_id/refresh", somewhere(auth.RoleMember), refreshHandler(repoStore, poller))
+			admin.GET("/repositories/available", repoHandler.ListAvailableRepositories)
+			admin.POST("/repositories/connect", repoHandler.ConnectRepository)
+			admin.POST("/repositories/:repo_id/sync", repoHandler.SyncRepositoryData)
+
 			// Projects: configuration repository + code repositories.
-			member.GET("/projects", projectHandler.List)
-			member.GET("/projects/:project_id", projectHandler.Get)
+			signedIn.GET("/projects", projectHandler.List)
+			signedIn.GET("/projects/:project_id", requireSomewhere("project_id", auth.RoleReadOnly), projectHandler.Get)
 			admin.POST("/projects", projectHandler.Create)
 			admin.PUT("/projects/:project_id", projectHandler.Update)
 			admin.DELETE("/projects/:project_id", projectHandler.Delete)
 			// Emergency: a Group runs with another cloud account than its manifest names.
 			admin.PUT("/projects/:project_id/groups/:group/cloud-account", overrideHandler.Set)
 			admin.DELETE("/projects/:project_id/groups/:group/cloud-account", overrideHandler.Clear)
-			member.GET("/repositories/:repo_id/jobs", jobRunner.List)
-			approver.POST("/repositories/:repo_id/jobs/:job/run", jobRunner.RunNow)
-			admin.GET("/repositories/available", repoHandler.ListAvailableRepositories)
-			admin.POST("/repositories/connect", repoHandler.ConnectRepository)
-			admin.POST("/repositories/:repo_id/sync", repoHandler.SyncRepositoryData)
 
-			// Operations routes
-			member.POST("/repositories/:repo_id/operations/plan", operationHandler.ExecutePlan)
-			approver.POST("/repositories/:repo_id/operations/apply", operationHandler.ExecuteApply)
+			// Jobs
+			signedIn.GET("/repositories/:repo_id/jobs", somewhere(auth.RoleReadOnly), jobRunner.List)
+			signedIn.POST("/repositories/:repo_id/jobs/:job/run", somewhere(auth.RoleApprover), jobRunner.RunNow)
+
+			// Operations: each one checks the role on its Application
+			signedIn.POST("/repositories/:repo_id/operations/plan", somewhere(auth.RoleMember), operationHandler.ExecutePlan)
+			signedIn.POST("/repositories/:repo_id/operations/apply", somewhere(auth.RoleApprover), operationHandler.ExecuteApply)
 			admin.POST("/repositories/:repo_id/operations/destroy", operationHandler.ExecuteDestroy)
-			member.GET("/repositories/:repo_id/operations", operationHandler.ListOperations)
-			member.GET("/repositories/:repo_id/protection", repoHandler.GetProtection)
-			member.GET("/operations/:operation_id", operationHandler.GetOperation)
-			approver.POST("/operations/:operation_id/confirm", operationHandler.ConfirmPlan)
-			approver.POST("/operations/:operation_id/discard", operationHandler.DiscardPlan)
+			signedIn.GET("/repositories/:repo_id/operations", somewhere(auth.RoleReadOnly), operationHandler.ListOperations)
+			signedIn.GET("/operations/:operation_id", operationHandler.GetOperation)
+			signedIn.POST("/operations/:operation_id/confirm", operationHandler.ConfirmPlan)
+			signedIn.POST("/operations/:operation_id/discard", operationHandler.DiscardPlan)
 
 			// Rollouts: the Applications of a commit, in dependsOn order
-			member.GET("/repositories/:repo_id/rollouts", rolloutHandler.List)
+			signedIn.GET("/repositories/:repo_id/rollouts", somewhere(auth.RoleReadOnly), rolloutHandler.List)
+			signedIn.POST("/rollouts/:rollout_id/items/:application/retry", rolloutHandler.Retry)
 			admin.PUT("/rollouts/:rollout_id/order", rolloutHandler.Reorder)
 			admin.POST("/rollouts/:rollout_id/items/:application/pause", rolloutHandler.Pause)
 			admin.POST("/rollouts/:rollout_id/items/:application/resume", rolloutHandler.Resume)
-			admin.POST("/rollouts/:rollout_id/items/:application/retry", rolloutHandler.Retry)
 
-
-			// Admin: users and GitHub team -> role mappings
+			// People and their permissions
 			admin.GET("/admin/users", adminHandler.ListUsers)
-			admin.PUT("/admin/users/:user_id/role", adminHandler.SetUserRole)
-			admin.GET("/admin/role-mappings", adminHandler.ListRoleMappings)
-			admin.PUT("/admin/role-mappings", adminHandler.UpsertRoleMapping)
-			admin.DELETE("/admin/role-mappings/:mapping_id", adminHandler.DeleteRoleMapping)
+			admin.DELETE("/admin/users/:user_id", adminHandler.RemoveUser)
+			admin.GET("/admin/permissions", adminHandler.ListPermissions)
+			admin.PUT("/admin/permissions", adminHandler.SetPermission)
+			admin.DELETE("/admin/permissions/:permission_id", adminHandler.DeletePermission)
+			admin.GET("/admin/scopes", adminHandler.ListScopes)
 			admin.GET("/admin/invitations", onboardingHandler.ListInvitations)
 			admin.POST("/admin/invitations", onboardingHandler.CreateInvitation)
 			admin.DELETE("/admin/invitations/:invitation_id", onboardingHandler.RevokeInvitation)
@@ -158,19 +170,20 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 			admin.GET("/integrations/github", integrationsHandler.GetGitHub)
 			admin.POST("/integrations/github/installations", integrationsHandler.AddInstallation)
 			admin.DELETE("/integrations/github/installations/:installation_id", integrationsHandler.RemoveInstallation)
-			member.GET("/cloud-accounts", integrationsHandler.ListCloudAccounts)
+			signedIn.GET("/cloud-accounts", integrationsHandler.ListCloudAccounts)
 			admin.POST("/cloud-accounts", integrationsHandler.CreateCloudAccount)
 			admin.PUT("/cloud-accounts/:account_id", integrationsHandler.UpdateCloudAccount)
 			admin.POST("/cloud-accounts/:account_id/verify", integrationsHandler.VerifyCloudAccount)
 			admin.DELETE("/cloud-accounts/:account_id", integrationsHandler.DeleteCloudAccount)
 			admin.PUT("/repositories/:repo_id/cloud-accounts", integrationsHandler.SetRepositoryCloudAccounts)
-
 		}
 	}
 }
 
 // refreshHandler checks a repository for new commits right away;
-// ?force=true plans the current commit again even if it was handled.
+// ?force=true ("Plan again") plans the current commit again even if it was
+// handled: like a merge, it applies apply: auto changes without a "yes", so
+// it needs approver on the whole project.
 func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		repo, err := repoStore.GetRepositoryByID(c.Param("repo_id"))
@@ -178,10 +191,21 @@ func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFu
 			c.JSON(404, gin.H{"error": "repository not found"})
 			return
 		}
-		res, err := poller.Refresh(c.Request.Context(), repo, c.Query("force") == "true")
+		access, force := accessFrom(c), c.Query("force") == "true"
+		if force && !access.CanProject(auth.RoleApprover, repo.ID) {
+			c.JSON(403, gin.H{"error": "Plan again needs the approver role on the whole project"})
+			return
+		}
+		res, err := poller.Refresh(c.Request.Context(), repo, force)
 		if err != nil {
 			c.JSON(502, gin.H{"error": "failed to check GitHub: " + err.Error()})
 			return
+		}
+		if !access.CanProject(auth.RoleReadOnly, repo.ID) { // names every repository
+			res.Message = "Already up to date"
+			if res.Processing {
+				res.Message = "New commits: planning what they affect"
+			}
 		}
 		c.JSON(200, res)
 	}

@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
 	"github.com/gin-gonic/gin"
 )
 
@@ -27,6 +29,8 @@ func NewProjectHandler(projects *db.ProjectStore, repoStore *db.RepositoryStore,
 type projectResponse struct {
 	*db.Project
 	CloudAccountIDs []string `json:"cloud_account_ids"`
+	// Partial: the caller only sees part of the project.
+	Partial bool `json:"partial,omitempty"`
 }
 
 func (h *ProjectHandler) respond(c *gin.Context, status int, p *db.Project) {
@@ -36,7 +40,18 @@ func (h *ProjectHandler) respond(c *gin.Context, status int, p *db.Project) {
 			ids = append(ids, a.ID)
 		}
 	}
-	c.JSON(status, projectResponse{Project: p, CloudAccountIDs: ids})
+	c.JSON(status, viewProject(accessFrom(c), p, ids))
+}
+
+// viewProject leaves out the project's settings (its code repositories and
+// cloud accounts) for someone who only has a permission on part of it.
+func viewProject(access auth.Access, p *db.Project, accounts []string) projectResponse {
+	if !access.CanProject(auth.RoleReadOnly, p.ID) {
+		cp := *p
+		cp.Sources, cp.RequestedCloudAccounts, cp.MissingSources = []*models.Repository{}, []string{}, []string{}
+		return projectResponse{Project: &cp, CloudAccountIDs: []string{}, Partial: true}
+	}
+	return projectResponse{Project: p, CloudAccountIDs: accounts}
 }
 
 func (h *ProjectHandler) List(c *gin.Context) {
@@ -47,13 +62,16 @@ func (h *ProjectHandler) List(c *gin.Context) {
 	}
 	out := make([]projectResponse, 0, len(list))
 	for _, p := range list {
+		if !accessFrom(c).CanSomewhere(auth.RoleReadOnly, p.ID) {
+			continue
+		}
 		ids := []string{}
 		if accts, err := h.integrations.RepositoryCloudAccounts(p.ID); err == nil {
 			for _, a := range accts {
 				ids = append(ids, a.ID)
 			}
 		}
-		out = append(out, projectResponse{Project: p, CloudAccountIDs: ids})
+		out = append(out, viewProject(accessFrom(c), p, ids))
 	}
 	c.JSON(http.StatusOK, gin.H{"projects": out})
 }

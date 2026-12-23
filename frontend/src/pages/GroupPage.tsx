@@ -16,7 +16,7 @@ import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
 import { RolloutPanel } from '../components/RolloutPanel'
 import { useAuth } from '../hooks/useAuth'
-import { atLeast } from '../lib/roles'
+import { atLeast, can } from '../lib/roles'
 import { cloudAccountStatus } from '../components/GroupCloud'
 import { ApplicationGrid } from './ApplicationsPage'
 import { JobsPanel } from '../components/JobsPanel'
@@ -27,7 +27,7 @@ export function GroupPage() {
   const { repo_id = '', group_name = '' } = useParams<{ repo_id: string; group_name: string }>()
   const { user } = useAuth()
   const isAdmin = atLeast(user?.role, 'admin')
-  const canApply = atLeast(user?.role, 'approver')
+  const canApply = (app: string) => can(user, 'approver', repo_id, app)
   const { map, error, refreshing, loading, reload: load } = useResourceMap(repo_id)
 
   const group = map?.groups?.find((g) => g.name === group_name)
@@ -91,7 +91,7 @@ export function GroupPage() {
 
           <JobsPanel repoId={repo_id} group={group.name} canRun={canApply} />
 
-          <RolloutPanel repoId={repo_id} isAdmin={isAdmin} group={group.name} onChange={load} />
+          <RolloutPanel repoId={repo_id} isAdmin={isAdmin} canRetry={canApply} group={group.name} onChange={load} />
 
           <div className="mb-8 mt-8 grid grid-cols-1 gap-4 lg:grid-cols-3">
             <Card className="lg:col-span-2" highlight={group.override ? 'danger' : undefined}>
@@ -138,9 +138,13 @@ export function GroupPage() {
                     ) : (
                       <>
                         There is no cloud account with this name in TowerCrane:{' '}
-                        <Link to="/integrations?tab=cloud" className="text-primary hover:underline">
-                          create it in Integrations
-                        </Link>
+                        {isAdmin ? (
+                          <Link to="/integrations?tab=cloud" className="text-primary hover:underline">
+                            create it in Integrations
+                          </Link>
+                        ) : (
+                          'an admin must create it'
+                        )}
                         .
                       </>
                     )}

@@ -1,0 +1,85 @@
+package api
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
+)
+
+// teamSyncInterval: someone taken out of a GitHub team loses what it gave
+// them within this time, without signing in again.
+const teamSyncInterval = 15 * time.Minute
+
+// TeamSync reads everyone's GitHub teams from time to time.
+type TeamSync struct {
+	users *db.UserStore
+	// teams lists a user's teams with their own token.
+	teams func(ctx context.Context, token string) ([]string, error)
+	wait  time.Duration // before the second try
+}
+
+func NewTeamSync(users *db.UserStore) *TeamSync {
+	return &TeamSync{users: users, teams: auth.UserTeams, wait: 5 * time.Second}
+}
+
+func (t *TeamSync) Run(ctx context.Context) {
+	tick := time.NewTicker(teamSyncInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			t.syncAll(ctx)
+		}
+	}
+}
+
+func (t *TeamSync) syncAll(ctx context.Context) {
+	ids, err := t.users.GitHubUsers()
+	if err != nil {
+		log.Printf("teams: %v", err)
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		token, err := t.users.GetGitHubToken(id)
+		if err != nil {
+			log.Printf("teams: %s: %v", id, err)
+		}
+		t.sync(ctx, id, token)
+	}
+}
+
+// sync stores the teams a user belongs to. It fails closed: when they can't
+// be read (after a second try) the stored ones are cleared rather than left
+// stale, until they can be read again.
+func (t *TeamSync) sync(ctx context.Context, userID, token string) {
+	var teams []string
+	if token != "" {
+		var err error
+		for try := 0; try < 2; try++ {
+			if try > 0 {
+				time.Sleep(t.wait)
+			}
+			one, cancel := context.WithTimeout(ctx, 20*time.Second)
+			teams, err = t.teams(one, token)
+			cancel()
+			if err == nil {
+				break
+			}
+		}
+		if err != nil {
+			log.Printf("teams: could not read the GitHub teams of %s, their permissions don't count until they can be read: %v", userID, err)
+			teams = nil
+		}
+	}
+	if err := t.users.SetGitHubTeams(userID, teams); err != nil {
+		log.Printf("teams: failed to store the teams of %s: %v", userID, err)
+	}
+}

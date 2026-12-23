@@ -40,7 +40,7 @@ func TestAffectedApps(t *testing.T) {
 		return out
 	}
 	run := func(changed []string, settled map[string]db.Settled, err error) map[string]string {
-		return affectedApps(inputs(settled), "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return changed, err })
+		return affectedApps(inputs(settled), "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return changed, err }, nil)
 	}
 
 	r := run([]string{"modules/lambda/main.tf"}, nil, nil)
@@ -90,9 +90,18 @@ func TestAffectedAppsProjectEngine(t *testing.T) {
 	for _, a := range manifest.LoadIn(files, manifest.Layout{}).Apps {
 		in = append(in, appInputs{App: a, Files: files, Settled: db.Settled{ConfigSHA: "old", SourceSHA: "old"}, CodeRepo: "acme/cfg", CodeHead: "head"})
 	}
-	r := affectedApps(in, "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return []string{"project.yaml"}, nil })
-	if r["a"] == "" || r["b"] != "" {
+	run := func(engine string, err error) map[string]string {
+		return affectedApps(in, "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return []string{"project.yaml"}, nil },
+			func(_, _ string) (string, error) { return engine, err })
+	}
+	if r := run(manifest.EngineTerraform, nil); r["a"] == "" || r["b"] != "" {
 		t.Errorf("only a takes its engine from the project: %v", r)
+	}
+	if r := run(manifest.EngineOpenTofu, nil); len(r) != 0 {
+		t.Errorf("the project changed, but not its engine: %v", r)
+	}
+	if r := run("", errors.New("github down")); r["a"] == "" || r["b"] != "" {
+		t.Errorf("unknown engine -> planned: %v", r)
 	}
 }
 
@@ -114,20 +123,20 @@ func TestAffectedAppsSeparateCodeRepo(t *testing.T) {
 	fn := func(repo, base, head string) ([]string, error) { return changes[repo+" "+base+" "+head], nil }
 
 	changes["acme/apps a1 a2"] = []string{"other/main.tf"}
-	if r := affectedApps(in, "acme/cfg", "c1", fn); len(r) != 0 {
+	if r := affectedApps(in, "acme/cfg", "c1", fn, nil); len(r) != 0 {
 		t.Errorf("another directory of the code repository: %v", r)
 	}
 	changes["acme/apps a1 a2"] = []string{"svc/main.tf"}
-	if r := affectedApps(in, "acme/cfg", "c1", fn); r["svc@sb"] == "" {
+	if r := affectedApps(in, "acme/cfg", "c1", fn, nil); r["svc@sb"] == "" {
 		t.Errorf("its code changed: %v", r)
 	}
 	changes["acme/apps a1 a2"] = nil
 	changes["acme/cfg c1 c2"] = []string{".towercrane/svc.yaml"}
-	if r := affectedApps(in, "acme/cfg", "c2", fn); r["svc@sb"] != "its manifest changed" {
+	if r := affectedApps(in, "acme/cfg", "c2", fn, nil); r["svc@sb"] != "its manifest changed" {
 		t.Errorf("its manifest changed in the configuration repository: %v", r)
 	}
 	changes["acme/cfg c1 c2"] = []string{"svc/main.tf"} // same path, but in the config repository
-	if r := affectedApps(in, "acme/cfg", "c2", fn); len(r) != 0 {
+	if r := affectedApps(in, "acme/cfg", "c2", fn, nil); len(r) != 0 {
 		t.Errorf("a file of the configuration repository is not its code: %v", r)
 	}
 }

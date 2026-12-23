@@ -42,42 +42,76 @@ func AuthMiddleware() gin.HandlerFunc {
 	}
 }
 
-// RoleMiddleware resolves the caller's effective role from the database on
-// every request (never from the JWT), so promoting or demoting a user takes
-// effect immediately. Must run after AuthMiddleware.
-func RoleMiddleware(userStore *db.UserStore) gin.HandlerFunc {
+// AccessMiddleware reads what the caller may do from the database on every
+// request (never from the JWT), so changing a permission or removing a
+// person takes effect immediately. Must run after AuthMiddleware.
+func AccessMiddleware(userStore *db.UserStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		sources, err := userStore.GetRoleSources(c.GetString("user_id"))
+		access, err := userStore.GetAccess(c.GetString("user_id"))
 		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
 			return
 		}
 		// A session from before the user signed out is over.
 		revoked, err := userStore.SessionsRevokedAt(c.GetString("user_id"))
 		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "user not found"})
 			return
 		}
 		if issued := c.GetTime("issued_at"); !revoked.IsZero() && (issued.IsZero() || issued.Before(revoked)) {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "session ended, sign in again"})
-			c.Abort()
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "session ended, sign in again"})
 			return
 		}
-		c.Set("role", string(sources.Effective()))
+		c.Set("access", access)
 		c.Next()
 	}
 }
 
-// RequireRole rejects callers whose effective role is below min.
-func RequireRole(min auth.Role) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if !auth.Role(c.GetString("role")).AtLeast(min) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "this action requires the " + string(min) + " role"})
-			c.Abort()
-			return
-		}
-		c.Next()
+// accessFrom is what the caller may do: nothing when it wasn't resolved.
+func accessFrom(c *gin.Context) auth.Access {
+	a, _ := c.Get("access")
+	access, _ := a.(auth.Access)
+	return access
+}
+
+// RequireAdmin rejects everyone else.
+func RequireAdmin(c *gin.Context) {
+	if !accessFrom(c).IsAdmin() {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "this action requires the admin role"})
 	}
+}
+
+// requireSomewhere guards a project's route for whoever has the role on any
+// part of it; the handler then only shows or runs that part. What someone
+// can't see doesn't exist for them: 404, not 403.
+func requireSomewhere(param string, min auth.Role) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		a, project := accessFrom(c), c.Param(param)
+		authorize(c, min, a.CanSomewhere(auth.RoleReadOnly, project), a.CanSomewhere(min, project), "project not found")
+	}
+}
+
+// requireProject guards a route about the whole project.
+func requireProject(param string, min auth.Role) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		a, project := accessFrom(c), c.Param(param)
+		authorize(c, min, a.CanSomewhere(auth.RoleReadOnly, project), a.CanProject(min, project), "project not found")
+	}
+}
+
+// canUse checks the caller's role on one Application instance and answers
+// the request when it isn't enough.
+func canUse(c *gin.Context, min auth.Role, project, instance, notFound string) bool {
+	a := accessFrom(c)
+	return authorize(c, min, a.Can(auth.RoleReadOnly, project, instance), a.Can(min, project, instance), notFound)
+}
+
+func authorize(c *gin.Context, min auth.Role, sees, can bool, notFound string) bool {
+	switch {
+	case !sees:
+		c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": notFound})
+	case !can:
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "this action requires the " + string(min) + " role here"})
+	}
+	return sees && can
 }

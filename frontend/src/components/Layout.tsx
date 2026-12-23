@@ -34,7 +34,8 @@ function Logo() {
 /** App shell: a sidebar on desktop, a top bar with scrolling nav on small screens. */
 export function Layout({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth()
-  const visibleNav = navItems.filter((item) => !item.adminOnly || atLeast(user?.role, 'admin'))
+  // Without permissions there is nothing to open yet.
+  const visibleNav = user?.role ? navItems.filter((item) => !item.adminOnly || atLeast(user.role, 'admin')) : []
   const displayName = user ? user.name || user.github_login || user.email : ''
 
   return (

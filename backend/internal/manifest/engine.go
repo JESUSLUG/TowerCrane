@@ -73,3 +73,18 @@ func (d engineDefault) applyTo(a *Application) error {
 	}
 	return nil
 }
+
+// ProjectEngine is the engine a Project manifest gives its Applications.
+func ProjectEngine(content string) (string, error) {
+	d := projectEngine(map[string]string{"": content}, []string{""})
+	if d.err != nil {
+		return "", d.err
+	}
+	if kindOf([]byte(content)) != KindProject {
+		return "", fmt.Errorf("not a Project manifest")
+	}
+	if d.engine == "" {
+		return EngineOpenTofu, nil
+	}
+	return d.engine, nil
+}

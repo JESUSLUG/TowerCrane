@@ -4,8 +4,12 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
+	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/google/uuid"
 )
 
@@ -91,6 +95,11 @@ func (s *IntegrationStore) CreateTables() error {
 	if err != nil {
 		return err
 	}
+	// What an invitation gives: a list of role + where. One without it (from
+	// before roles had a scope) is not valid any more.
+	if _, err := s.db.Exec(`ALTER TABLE invitations ADD COLUMN IF NOT EXISTS grants TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
+	}
 	// Repositories used to have a single cloud account: attach it once.
 	_, err = s.db.Exec(`
 		INSERT INTO repository_cloud_accounts (repository_id, cloud_account_id)
@@ -150,12 +159,25 @@ func (s *IntegrationStore) DeleteInstallation(id int64) error {
 type Invitation struct {
 	ID         string     `json:"id"`
 	Email      string     `json:"email"`
-	Role       string     `json:"role"`
+	Grants     grantList  `json:"permissions"` // the same role in one or more places
 	InvitedBy  string     `json:"invited_by"`
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	AcceptedBy string     `json:"accepted_by,omitempty"`
 	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+}
+
+// grantList is stored as JSON.
+type grantList []auth.Grant
+
+func (g *grantList) Scan(v any) error {
+	if err := json.Unmarshal([]byte(fmt.Sprintf("%s", v)), g); err != nil {
+		return err
+	}
+	if len(*g) == 0 {
+		return errors.New("grants: empty")
+	}
+	return nil
 }
 
 // HashToken is how invitation tokens are stored: only the hash, never the
@@ -165,23 +187,27 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *IntegrationStore) CreateInvitation(email, role, token, invitedBy string, ttl time.Duration) (*Invitation, error) {
+func (s *IntegrationStore) CreateInvitation(email string, grants []auth.Grant, token, invitedBy string, ttl time.Duration) (*Invitation, error) {
 	inv := &Invitation{
-		ID: uuid.New().String(), Email: email, Role: role, InvitedBy: invitedBy,
+		ID: uuid.New().String(), Email: email, Grants: grants, InvitedBy: invitedBy,
 		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(ttl),
 	}
-	_, err := s.db.Exec(`INSERT INTO invitations (id, email, role, token_hash, invited_by, created_at, expires_at)
-		VALUES ($1, lower($2), $3, $4, $5, $6, $7)`,
-		inv.ID, inv.Email, inv.Role, HashToken(token), inv.InvitedBy, inv.CreatedAt, inv.ExpiresAt)
+	list, err := json.Marshal(grants)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.db.Exec(`INSERT INTO invitations (id, email, role, grants, token_hash, invited_by, created_at, expires_at)
+		VALUES ($1, lower($2), $3, $4, $5, $6, $7, $8)`,
+		inv.ID, inv.Email, string(grants[0].Role), string(list), HashToken(token), inv.InvitedBy, inv.CreatedAt, inv.ExpiresAt)
 	return inv, err
 }
 
 // GetOpenInvitation returns a not-yet-accepted, unexpired invitation.
 func (s *IntegrationStore) GetOpenInvitation(token string) (*Invitation, error) {
 	inv := &Invitation{}
-	err := s.db.QueryRow(`SELECT id, email, role, invited_by, created_at, expires_at FROM invitations
-		WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > $2`, HashToken(token), time.Now()).
-		Scan(&inv.ID, &inv.Email, &inv.Role, &inv.InvitedBy, &inv.CreatedAt, &inv.ExpiresAt)
+	err := s.db.QueryRow(`SELECT id, email, grants, invited_by, created_at, expires_at FROM invitations
+		WHERE token_hash = $1 AND grants <> '' AND accepted_at IS NULL AND expires_at > $2`, HashToken(token), time.Now()).
+		Scan(&inv.ID, &inv.Email, &inv.Grants, &inv.InvitedBy, &inv.CreatedAt, &inv.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}
@@ -202,8 +228,8 @@ func (s *IntegrationStore) AcceptInvitation(tx *sql.Tx, id, userID string) error
 }
 
 func (s *IntegrationStore) ListInvitations() ([]Invitation, error) {
-	rows, err := s.db.Query(`SELECT id, email, role, invited_by, created_at, expires_at, accepted_by, accepted_at
-		FROM invitations ORDER BY created_at DESC LIMIT 200`)
+	rows, err := s.db.Query(`SELECT id, email, grants, invited_by, created_at, expires_at, accepted_by, accepted_at
+		FROM invitations WHERE grants <> '' ORDER BY created_at DESC LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +239,7 @@ func (s *IntegrationStore) ListInvitations() ([]Invitation, error) {
 		var inv Invitation
 		var acceptedBy sql.NullString
 		var acceptedAt sql.NullTime
-		if err := rows.Scan(&inv.ID, &inv.Email, &inv.Role, &inv.InvitedBy, &inv.CreatedAt, &inv.ExpiresAt, &acceptedBy, &acceptedAt); err != nil {
+		if err := rows.Scan(&inv.ID, &inv.Email, &inv.Grants, &inv.InvitedBy, &inv.CreatedAt, &inv.ExpiresAt, &acceptedBy, &acceptedAt); err != nil {
 			return nil, err
 		}
 		inv.AcceptedBy = acceptedBy.String

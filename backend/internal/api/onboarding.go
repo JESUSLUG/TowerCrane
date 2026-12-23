@@ -70,10 +70,11 @@ func randomToken(n int) string {
 type OnboardingHandler struct {
 	userStore    *db.UserStore
 	integrations *db.IntegrationStore
+	scopes       *scopeCatalog
 }
 
-func NewOnboardingHandler(userStore *db.UserStore, integrations *db.IntegrationStore) *OnboardingHandler {
-	return &OnboardingHandler{userStore: userStore, integrations: integrations}
+func NewOnboardingHandler(userStore *db.UserStore, integrations *db.IntegrationStore, scopes *scopeCatalog) *OnboardingHandler {
+	return &OnboardingHandler{userStore: userStore, integrations: integrations, scopes: scopes}
 }
 
 // SetupStatus tells the frontend whether to show the first-run screen.
@@ -137,26 +138,30 @@ func (h *OnboardingHandler) Setup(c *gin.Context) {
 const invitationTTL = 7 * 24 * time.Hour
 
 type createInvitationRequest struct {
-	Email string `json:"email" binding:"required,email"`
-	Role  string `json:"role" binding:"required"`
+	Email string    `json:"email" binding:"required,email"`
+	Role  auth.Role `json:"role"`
+	places
 }
 
 // CreateInvitation returns a single-use link (valid 7 days). The token is
 // only shown in this response; TowerCrane stores just its hash.
 func (h *OnboardingHandler) CreateInvitation(c *gin.Context) {
 	var req createInvitationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindStrict(c, &req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	role, ok := auth.ParseRole(req.Role)
-	if !ok {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "role must be member, approver or admin"})
+	if req.Role == auth.RoleNone {
+		req.Role = auth.RoleReadOnly
+	}
+	grants, err := h.scopes.grants(req.Role, req.places)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	token := randomToken(32)
-	inv, err := h.integrations.CreateInvitation(strings.TrimSpace(req.Email), string(role), token, c.GetString("user_id"), invitationTTL)
+	inv, err := h.integrations.CreateInvitation(strings.TrimSpace(req.Email), grants, token, c.GetString("user_id"), invitationTTL)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create invitation"})
 		return
@@ -191,14 +196,35 @@ func (h *OnboardingHandler) RevokeInvitation(c *gin.Context) {
 // --- Invitations (public, token-authenticated) --------------------------------
 
 // GetInvitation shows who an invitation is for, so the accept page can
-// render it.
+// render it. An empty where is everything.
 func (h *OnboardingHandler) GetInvitation(c *gin.Context) {
 	inv, err := h.integrations.GetOpenInvitation(c.Param("token"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "this invitation is invalid, expired or was already used"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"email": inv.Email, "role": inv.Role, "expires_at": inv.ExpiresAt})
+	names := map[string]string{}
+	where := []string{}
+	for _, g := range inv.Grants {
+		if g.Project == "" {
+			continue
+		}
+		if names[g.Project] == "" {
+			names[g.Project] = "a project"
+			if p, err := h.scopes.projects.Get(g.Project); err == nil {
+				names[g.Project] = p.Name
+			}
+		}
+		place := names[g.Project]
+		if g.Group != "" {
+			place += " / " + g.Group
+		}
+		if g.Application != "" {
+			place += " / " + g.Application
+		}
+		where = append(where, place)
+	}
+	c.JSON(http.StatusOK, gin.H{"email": inv.Email, "role": inv.Grants[0].Role, "where": where, "expires_at": inv.ExpiresAt})
 }
 
 type acceptInvitationRequest struct {
@@ -220,9 +246,17 @@ func (h *OnboardingHandler) AcceptInvitation(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "this invitation is invalid, expired or was already used"})
 		return
 	}
-	if _, err := h.userStore.GetUserByEmail(inv.Email); err == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "an account with this email already exists; sign in instead"})
-		return
+	if existing, err := h.userStore.GetUserByEmail(inv.Email); err == nil {
+		removed, _ := h.userStore.IsRemoved(existing.ID)
+		local, _ := h.userStore.IsLocalUser(existing.ID)
+		if removed && !local {
+			c.JSON(http.StatusConflict, gin.H{"error": "this email belongs to a GitHub account: accept the invitation with GitHub"})
+			return
+		}
+		if !removed {
+			c.JSON(http.StatusConflict, gin.H{"error": "an account with this email already exists; sign in instead"})
+			return
+		}
 	}
 
 	hash, err := auth.HashPassword(req.Password)
@@ -238,7 +272,7 @@ func (h *OnboardingHandler) AcceptInvitation(c *gin.Context) {
 	}
 	defer tx.Rollback()
 
-	user, err := h.userStore.CreateInvitedLocalUser(tx, inv.Email, hash, req.Name, auth.Role(inv.Role))
+	user, err := h.userStore.CreateInvitedLocalUser(tx, inv.Email, hash, req.Name, inv.Grants, inv.InvitedBy)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create account"})
 		return
