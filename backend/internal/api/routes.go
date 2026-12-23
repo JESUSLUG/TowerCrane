@@ -3,17 +3,18 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"encoding/hex"
 	"database/sql"
+	"encoding/hex"
 	"log"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/cloud"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/githubapp"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/iac"
+	"github.com/JESUSLUG/TowerCrane/backend/internal/models"
+	"github.com/gin-gonic/gin"
 )
 
 func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
@@ -48,7 +49,9 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	}
 	// Projects come from Project manifests (kind: Project).
 	projectSync := NewProjectSync(projectStore, repoStore, snapshots, gh, userStore)
-	snapshots.onNew = projectSync.Sync
+	snapshots.onNew = func(repo *models.Repository, files map[string]string) { projectSync.Sync(repo, files) }
+	teamsNow := NewTeamSync(userStore)
+	teamsNow.wait = time.Second // someone is waiting
 	repoHandler.onConnected = projectSync.Connected
 	projectHandler := NewProjectHandler(projectStore, repoStore, integrationStore)
 	overrideHandler := NewOverrideHandler(repoStore, userStore, integrationStore, projectStore, snapshots, gh)
@@ -161,6 +164,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 			admin.GET("/admin/permissions", adminHandler.ListPermissions)
 			admin.PUT("/admin/permissions", adminHandler.SetPermission)
 			admin.DELETE("/admin/permissions/:permission_id", adminHandler.DeletePermission)
+			admin.POST("/admin/permissions/refresh", teamRefreshHandler(repoStore, projectSync, teamsNow))
 			admin.GET("/admin/scopes", adminHandler.ListScopes)
 			admin.GET("/admin/invitations", onboardingHandler.ListInvitations)
 			admin.POST("/admin/invitations", onboardingHandler.CreateInvitation)

@@ -83,6 +83,7 @@ var routeRules = map[string]string{
 	"GET /admin/permissions":                                     adminOnly,
 	"PUT /admin/permissions":                                     adminOnly,
 	"DELETE /admin/permissions/:permission_id":                   adminOnly,
+	"POST /admin/permissions/refresh":                            adminOnly,
 	"GET /admin/scopes":                                          adminOnly,
 	"GET /admin/invitations":                                     adminOnly,
 	"POST /admin/invitations":                                    adminOnly,

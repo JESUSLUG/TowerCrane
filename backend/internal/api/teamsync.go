@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log"
+	"sync/atomic"
 	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
@@ -38,13 +39,15 @@ func (t *TeamSync) Run(ctx context.Context) {
 	}
 }
 
-func (t *TeamSync) syncAll(ctx context.Context) {
+// syncAll returns how many people's teams could not be read.
+func (t *TeamSync) syncAll(ctx context.Context) (unread int, err error) {
 	ids, err := t.users.GitHubUsers()
 	if err != nil {
 		log.Printf("teams: %v", err)
-		return
+		return 0, err
 	}
-	for _, id := range ids {
+	var failed atomic.Int32
+	inParallel(ids, func(_ int, id string) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -52,14 +55,18 @@ func (t *TeamSync) syncAll(ctx context.Context) {
 		if err != nil {
 			log.Printf("teams: %s: %v", id, err)
 		}
-		t.sync(ctx, id, token)
-	}
+		if !t.sync(ctx, id, token) {
+			failed.Add(1)
+		}
+	})
+	return int(failed.Load()), nil
 }
 
 // sync stores the teams a user belongs to. It fails closed: when they can't
 // be read (after a second try) the stored ones are cleared rather than left
-// stale, until they can be read again.
-func (t *TeamSync) sync(ctx context.Context, userID, token string) {
+// stale, until they can be read again. It returns false then.
+func (t *TeamSync) sync(ctx context.Context, userID, token string) bool {
+	ok := true
 	var teams []string
 	if token != "" {
 		var err error
@@ -76,10 +83,12 @@ func (t *TeamSync) sync(ctx context.Context, userID, token string) {
 		}
 		if err != nil {
 			log.Printf("teams: could not read the GitHub teams of %s, their permissions don't count until they can be read: %v", userID, err)
-			teams = nil
+			teams, ok = nil, false
 		}
 	}
 	if err := t.users.SetGitHubTeams(userID, teams); err != nil {
 		log.Printf("teams: failed to store the teams of %s: %v", userID, err)
+		ok = false
 	}
+	return ok
 }

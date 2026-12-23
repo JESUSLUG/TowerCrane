@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Check, Copy, KeyRound, Mail, Plus, Trash2, UserMinus, Users, X } from 'lucide-react'
+import { Check, Copy, KeyRound, Mail, Plus, RefreshCw, Trash2, UserMinus, Users, X } from 'lucide-react'
 import { Layout } from '../components/Layout'
 import { GrantDialog } from '../components/GrantDialog'
 import { RoleBadge } from '../components/RoleBadge'
@@ -54,6 +54,7 @@ export function TeamPage() {
   const [email, setEmail] = useState('')
   const [inviteLink, setInviteLink] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const confirm = useConfirm()
 
   const isAdmin = atLeast(user?.role, 'admin')
@@ -86,6 +87,28 @@ export function TeamPage() {
   const reload = async () => {
     await useAuthStore.getState().fetchCurrentUser()
     if (atLeast(useAuthStore.getState().user?.role, 'admin')) await load()
+  }
+
+  const refresh = async () => {
+    setRefreshing(true)
+    try {
+      const problems = await adminAPI.refreshPermissions()
+      if (problems.length === 0) toast.success('Team permissions are up to date with GitHub')
+      else
+        toast.error(
+          <ul className="space-y-1">
+            {problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>,
+          { title: 'Not everything could be updated' }
+        )
+      await reload()
+    } catch (err) {
+      toast.error(apiError(err, 'Refresh failed'))
+    } finally {
+      setRefreshing(false)
+    }
   }
 
   const open = (next: Target) => {
@@ -197,6 +220,12 @@ export function TeamPage() {
       <PageHeader
         title="Team"
         description="Who can do what, and where. Permissions add up: a person has their own and the ones of their GitHub teams."
+        actions={
+          <Button variant="secondary" onClick={refresh} loading={refreshing} title="Read every project.yaml and the members of the GitHub teams now">
+            {!refreshing && <RefreshCw className="h-4 w-4" />}
+            Refresh
+          </Button>
+        }
       />
 
       {error && <Alert className="mb-6">{error}</Alert>}
@@ -329,7 +358,7 @@ export function TeamPage() {
                 description={
                   <>
                     Each project gives its roles to teams in its <code className="font-mono">project.yaml</code>, with a pull request. Changes of
-                    members in GitHub arrive within 15 minutes.
+                    members in GitHub arrive within 15 minutes, or right away with Refresh.
                   </>
                 }
               />
