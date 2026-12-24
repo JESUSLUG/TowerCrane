@@ -19,6 +19,8 @@ import { ApplicationMeta } from '../components/ApplicationMeta'
 import { RefreshButton } from '../components/RefreshButton'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { OperationLog } from '../components/OperationLog'
+import { useLocks } from '../api/locks'
+import { LockBadge, LockBanner, LockButton } from '../components/Lock'
 import { GroupTag, InstanceName } from '../components/InstanceName'
 import { AwaitingYesCard, RunOperationCard } from '../components/operations'
 import { useRollouts } from '../hooks/useRollouts'
@@ -75,6 +77,7 @@ export function ApplicationPage() {
     }
   }, [running, loadOps, reloadMap])
 
+  const lock = useLocks(repo_id).ofApp(app_name)
   const app = map?.applications?.find((a) => a.name === app_name)
   const awaiting = ops.filter((o) => o.type === 'plan' && o.awaiting_confirmation)
   const shownLog = logOp ?? ops[0]?.id ?? null
@@ -129,14 +132,22 @@ export function ApplicationPage() {
             meta={
               <>
                 <StatusBadge {...syncStatus[app.status ?? 'unknown']} />
+                <LockBadge lock={lock} />
                 <ApplicationMeta app={app} />
                 {app.source_repo && <MetaLine items={[`code: ${app.source_repo}`]} />}
                 <RefreshingHint show={refreshing} />
               </>
             }
-            actions={<RefreshButton repoId={repo_id} application={app.name} onStarted={started} onProcessing={() => setTimeout(load, 2000)} />}
+            actions={
+              <>
+                {isAdmin && !lock && <LockButton repoId={repo_id} target={{ scope: 'application', name: app.name }} />}
+                <RefreshButton repoId={repo_id} application={app.name} onStarted={started} onProcessing={() => setTimeout(load, 2000)} />
+              </>
+            }
             actionsNote={canPlan && 'Refresh covers only this Application, and the ones that depend on it'}
           />
+
+          <LockBanner repoId={repo_id} lock={lock} page="application" isAdmin={isAdmin} />
 
           {/* What this Application relates to */}
           <div className="mb-6 grid grid-cols-1 gap-3 text-sm md:grid-cols-3">
@@ -201,7 +212,6 @@ export function ApplicationPage() {
                   repoId={repo_id}
                   appName={app.name}
                   canPlan={canPlan}
-                  canApply={canApply}
                   isAdmin={isAdmin}
                   onStarted={started}
                 />

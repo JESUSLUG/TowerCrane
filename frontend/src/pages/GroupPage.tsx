@@ -20,6 +20,8 @@ import { atLeast, can, canSomewhere } from '../lib/roles'
 import { cloudAccountStatus } from '../components/GroupCloud'
 import { ApplicationGrid } from './ApplicationsPage'
 import { JobsPanel } from '../components/JobsPanel'
+import { useLocks } from '../api/locks'
+import { LockBadge, LockBanner, LockButton } from '../components/Lock'
 import { GroupAccountActions, OverrideSummary } from '../components/GroupAccountOverride'
 
 /** One group: the cloud account it applies to, its promotion order and its Applications. */
@@ -30,6 +32,7 @@ export function GroupPage() {
   const canApply = (app: string) => can(user, 'approver', repo_id, app)
   const { map, error, refreshing, loading, reload: load } = useResourceMap(repo_id)
 
+  const lock = useLocks(repo_id).ofGroup(group_name)
   const group = map?.groups?.find((g) => g.name === group_name)
   const apps = (map?.applications ?? []).filter((a) => a.group === group_name)
   const nextGroups = (map?.groups ?? []).filter((g) => g.after.includes(group_name)).map((g) => g.name)
@@ -62,6 +65,7 @@ export function GroupPage() {
             }
             meta={
               <>
+                <LockBadge lock={lock} />
                 <MetaLine
                   items={[
                     group.cloud_account,
@@ -74,9 +78,16 @@ export function GroupPage() {
               </>
             }
             description={group.description}
-            actions={<RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />}
+            actions={
+              <>
+                {isAdmin && !lock && <LockButton repoId={repo_id} target={{ scope: 'group', name: group.name }} />}
+                <RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />
+              </>
+            }
             actionsNote={canSomewhere(user, 'member', repo_id) && 'Refresh covers every Application of the project, not only this group'}
           />
+
+          <LockBanner repoId={repo_id} lock={lock} page="group" isAdmin={isAdmin} />
 
           {/* First thing in a group: its Applications. (The kind: Diagram view is switched off for now.) */}
           <section aria-labelledby="apps-heading" className="mb-6 space-y-3">

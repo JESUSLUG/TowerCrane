@@ -98,6 +98,9 @@ func main() {
 	if err := jobStore.CreateTables(); err != nil {
 		log.Fatalf("Failed to create job tables: %v", err)
 	}
+	if err := db.NewLockStore(database).CreateTables(); err != nil {
+		log.Fatalf("Failed to create lock tables: %v", err)
+	}
 	unlockSchema()
 
 	// Nothing survives a restart mid-operation: close what was left running.

@@ -1,8 +1,10 @@
 import { Link } from 'react-router-dom'
-import { Cloud, Layers } from 'lucide-react'
+import { Cloud, Layers, Lock as LockIcon } from 'lucide-react'
 import type { CloudAccountStatus, MapApplication, MapGroup } from '../api/resourceMap'
 import { syncStatus, type StatusInfo } from '../lib/status'
 import { Card, CardBody } from './ui/Card'
+import { useLocks } from '../api/locks'
+import { LockBadge } from './Lock'
 import { MetaLine } from './ui/MetaLine'
 import { StatusBadge, StatusDot } from './ui/StatusBadge'
 
@@ -40,6 +42,8 @@ export function GroupCloudLine({ group }: { group: MapGroup }) {
 
 /** A group on the repository page: its cloud account and its Applications. */
 export function GroupCard({ repoId, group, apps }: { repoId: string; group: MapGroup; apps: MapApplication[] }) {
+  const { ofGroup, ofApp } = useLocks(repoId)
+  const lock = ofGroup(group.name)
   return (
     <Link
       to={`/projects/${repoId}/groups/${encodeURIComponent(group.name)}`}
@@ -52,6 +56,7 @@ export function GroupCard({ repoId, group, apps }: { repoId: string; group: MapG
               <Layers className="h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" />
               {group.name}
             </p>
+            <LockBadge lock={lock} />
           </div>
           {group.description && <p className="text-sm text-muted">{group.description}</p>}
           <GroupCloudLine group={group} />
@@ -61,6 +66,7 @@ export function GroupCard({ repoId, group, apps }: { repoId: string; group: MapG
                 <li key={a.name} className="flex items-center gap-1.5 font-mono text-xs text-ink">
                   <StatusDot {...syncStatus[a.status ?? 'unknown']} />
                   {a.app}
+                  {!lock && ofApp(a.name) && <LockIcon className="h-3 w-3 text-danger" aria-label="Locked" />}
                 </li>
               ))}
               {apps.length === 0 && <li className="text-xs text-muted">No Applications yet</li>}

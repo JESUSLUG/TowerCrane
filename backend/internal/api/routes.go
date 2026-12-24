@@ -37,6 +37,8 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	// What TowerCrane last read of every repository (see snapshots.go).
 	snapshots := NewSnapshotStore()
 	projectStore := db.NewProjectStore(database, repoStore)
+	operationHandler.locks = db.NewLockStore(database)
+	lockHandler := &LockHandler{store: operationHandler.locks, repoStore: repoStore, userStore: userStore, projects: projectStore, snapshots: snapshots, gh: gh}
 	scopes := &scopeCatalog{projects: projectStore, snapshots: snapshots}
 	onboardingHandler := NewOnboardingHandler(userStore, integrationStore, scopes)
 	adminHandler := NewAdminHandler(userStore, scopes)
@@ -138,6 +140,10 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 			// Emergency: a Group runs with another cloud account than its manifest names.
 			admin.PUT("/projects/:project_id/groups/:group/cloud-account", overrideHandler.Set)
 			admin.DELETE("/projects/:project_id/groups/:group/cloud-account", overrideHandler.Clear)
+			// Emergency: nothing is applied or destroyed in an Application or a group.
+			signedIn.GET("/projects/:project_id/locks", requireSomewhere("project_id", auth.RoleReadOnly), lockHandler.List)
+			admin.PUT("/projects/:project_id/locks/:scope/:name", lockHandler.Lock)
+			admin.DELETE("/projects/:project_id/locks/:scope/:name", lockHandler.Unlock)
 
 			// Jobs
 			signedIn.GET("/repositories/:repo_id/jobs", somewhere(auth.RoleReadOnly), jobRunner.List)
@@ -145,7 +151,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 
 			// Operations: each one checks the role on its Application
 			signedIn.POST("/repositories/:repo_id/operations/plan", somewhere(auth.RoleMember), operationHandler.ExecutePlan)
-			signedIn.POST("/repositories/:repo_id/operations/apply", somewhere(auth.RoleApprover), operationHandler.ExecuteApply)
+			admin.POST("/repositories/:repo_id/operations/apply", operationHandler.ExecuteApply)
 			admin.POST("/repositories/:repo_id/operations/destroy", operationHandler.ExecuteDestroy)
 			signedIn.GET("/repositories/:repo_id/operations", somewhere(auth.RoleReadOnly), operationHandler.ListOperations)
 			signedIn.GET("/operations/:operation_id", operationHandler.GetOperation)

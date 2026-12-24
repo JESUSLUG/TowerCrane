@@ -210,6 +210,19 @@ func (os *OperationStore) GetLastApplyOrDestroy(repositoryID, application string
 		ORDER BY COALESCE(completed_at, created_at) DESC LIMIT 1`, repositoryID, application))
 }
 
+// DestroyedSinceApply reports whether a destroy (even a failed one: it may
+// have deleted part) was started after the Application's last apply.
+func (os *OperationStore) DestroyedSinceApply(repositoryID, application string) (bool, error) {
+	var last string
+	err := os.db.QueryRow(`SELECT type FROM operations
+		WHERE repository_id = $1 AND application = $2 AND (type = 'destroy' OR (type = 'apply' AND status = 'success'))
+		ORDER BY created_at DESC LIMIT 1`, repositoryID, application).Scan(&last)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return last == "destroy", err
+}
+
 // ListDeployed returns, for every Application of a repository whose latest
 // successful apply or destroy is an apply (its resources exist), that apply.
 func (os *OperationStore) ListDeployed(repositoryID string) ([]*Operation, error) {

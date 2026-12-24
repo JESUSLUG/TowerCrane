@@ -120,7 +120,6 @@ export function OperationsPage() {
           repoId={repositoryId}
           appName={appName}
           canPlan={can(user, 'member', repositoryId, appName)}
-          canApply={canApply(appName)}
           isAdmin={isAdmin}
           onStarted={addOperation}
         >

@@ -99,7 +99,7 @@ To block the memory instead of asking, see [the full example](./docs/MANIFESTS.m
   finished, with links. See [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md#comments-on-merged-pull-requests).
 - **Access**: email/password or GitHub sign-in; roles (read-only, member, approver, admin) on projects, groups or
   Applications: GitHub teams get them in `project.yaml`, invited people on the Team page ([Roles](./docs/MANIFESTS.md#roles)); credentials encrypted
-  at rest. Admin-only emergency mode is recorded as EMERGENCY.
+  at rest. Admin-only emergency mode is recorded as EMERGENCY, and admins can lock an Application or a group.
 - **Web UI**: groups, Applications (logs, operations, manifest), a page per operation, team, integrations and a
   project alerts bell. Open pages follow new commits, plans and approvals on their own.
 

@@ -331,7 +331,7 @@ push could change the policy. For complete separation, keep the manifests in a r
 developers can't write to (planned: a configuration repository pointing to code repositories).
 
 What TowerCrane still decides at run time: the approver's "yes" before applying (`apply: manual` and
-every first apply), the `reject` rules, the `editScope` of code changes and the admins' emergency mode.
+every first apply), the `reject` rules, the `editScope` of code changes, and the admins' emergency mode and [locks](#locks).
 
 ## Applying
 
@@ -345,17 +345,39 @@ Two commits merged between two polls are planned together: a plan compares all t
 |---|---|
 | No changes | Nothing |
 | Blocked by the policy | The plan shows why |
-| Every change `auto`, within the edit scope, not the first apply | Applied automatically |
+| Every change `auto`, within the edit scope, not the first apply (nor the first after a destroy) | Applied automatically |
 | Some change `reject` | Nothing is applied, not even its other changes; its dependents are skipped |
-| Otherwise | Waits in "Waiting for your yes" until an **approver** of that Application confirms |
+| Otherwise, or while it is [locked](#locks) | Waits in "Waiting for your yes" until an **approver** of that Application confirms |
 
 Confirming applies **exactly the saved plan**. It is refused if something the plan depends on was merged since then
 (the same as in [what starts a plan](#rollouts-and-dependson)), and the policy is re-checked first.
 
 **Emergency mode (admins only)** runs plan, apply or destroy on an Application without the
 policy. It requires typing the Application name, is recorded as EMERGENCY, and doesn't count as
-the policy's baseline: code outside the `editScope` still blocks the next plans until it is allowed or reverted. A normal destroy needs `editScope.all: true` and a rule that doesn't reject
-delete.
+the policy's baseline: code outside the `editScope` still blocks the next plans until it is allowed or reverted.
+
+It is the only way to apply or destroy by hand. Otherwise, **Plan** and say "yes" to it, and [delete the
+code](#removing-things-code-vs-manifests) to destroy an Application.
+
+After any destroy, creating the Application again waits for a "yes", even with `apply: auto`.
+
+### Locks
+
+In an emergency, an admin can lock an Application or a whole group: **Lock**, next to Refresh on its page. An
+emergency apply or destroy also offers to lock the Application; it is recommended with a destroy.
+
+| While it is locked | |
+|---|---|
+| Merges and Refresh | Plan, and wait. Nothing is applied, even with `apply: auto` |
+| Saying "yes" | Refused. A plan that waits for a "yes" keeps waiting |
+| Jobs | Don't run. A late apply is skipped; a late destroy runs once it is unlocked |
+| An apply or destroy that already started changing the cloud | Is left to finish |
+| Applications that depend on it | Wait for it |
+| Emergency mode | Still works, for admins |
+
+Everyone who sees the Application sees who locked it, when and why. Only an admin unlocks it, and that applies nothing by
+itself: what was planned meanwhile waits for a "yes". Moving an Application to another group makes it a new one, so a
+lock doesn't follow it.
 
 ### Refresh
 
@@ -798,8 +820,8 @@ Each role includes the one before:
 |---|---|
 | read-only | View Applications, plans, logs and rollouts |
 | member | Refresh, and run plans (they wait for a "yes") |
-| approver | Say "yes" or discard, apply, retry in the rollout, and run or destroy Jobs |
-| admin | Destroy, emergency mode, reorder and pause rollouts, connect repositories and cloud accounts, project settings, people and their permissions |
+| approver | Say "yes" (which applies the plan) or discard, retry in the rollout, and run or destroy Jobs |
+| admin | Emergency mode (apply and destroy), lock and unlock, reorder and pause rollouts, connect repositories and cloud accounts, project settings, people and their permissions |
 
 ### GitHub teams
 

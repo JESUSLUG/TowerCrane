@@ -16,6 +16,9 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react'
+import { Lock as LockIcon } from 'lucide-react'
+import { useLocks, type Lock } from '../api/locks'
+import { UnlockButton } from './Lock'
 import { protectionAPI, type ProtectionReport } from '../api/protection'
 import type { Project } from '../api/projects'
 import { integrationAPI, type CloudAccount } from '../api/admin'
@@ -99,7 +102,8 @@ export function ProjectAlerts({
     }
   }, [open])
 
-  const items = collectAlerts({ repoId, protection, project, map, accounts, isAdmin, onMapChange })
+  const { locks } = useLocks(repoId)
+  const items = collectAlerts({ locks, repoId, protection, project, map, accounts, isAdmin, onMapChange })
   const needsAttention = items.filter((i) => i.level === 'attention').length
 
   // The bell jumps when alerts appear or grow in number (not on every render).
@@ -250,6 +254,7 @@ function ProtectionChecks({ report }: { report: ProtectionReport }) {
 const code = (text: string) => <code className="font-mono font-semibold text-ink">{text}</code>
 
 function collectAlerts({
+  locks,
   repoId,
   protection,
   project,
@@ -258,6 +263,7 @@ function collectAlerts({
   isAdmin,
   onMapChange,
 }: {
+  locks: Lock[]
   repoId: string
   onMapChange: () => void
   protection: ProtectionReport | null
@@ -267,6 +273,26 @@ function collectAlerts({
   isAdmin: boolean
 }): AlertItem[] {
   const items: AlertItem[] = []
+
+  // Locks first, so nobody forgets one.
+  for (const l of locks) {
+    items.push({
+      id: `lock-${l.scope}-${l.name}`,
+      level: 'attention',
+      icon: LockIcon,
+      title: (
+        <>
+          {code(l.name)} is locked
+        </>
+      ),
+      detail: (
+        <>
+          By {l.created_by}, {new Date(l.created_at).toLocaleString()}: {l.reason}. Nothing is applied or destroyed until an admin unlocks it.
+        </>
+      ),
+      action: isAdmin ? <UnlockButton repoId={repoId} lock={l} /> : undefined,
+    })
+  }
 
   // Emergency overrides first: something runs against another account than the manifests say.
   for (const g of map?.groups ?? []) {

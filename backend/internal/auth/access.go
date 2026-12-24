@@ -111,6 +111,13 @@ func (a Access) CanGroup(min Role, project, group string) bool {
 	})
 }
 
+// CanInGroup reports at least `min` on a group or on any of its Applications.
+func (a Access) CanInGroup(min Role, project, group string) bool {
+	return a.any(min, func(s Scope) bool {
+		return s.wholeProject(project) || (s.Project == project && s.Group == group)
+	})
+}
+
 // Highest is the user's highest role anywhere ("" without permissions).
 func (a Access) Highest() Role {
 	if a.IsAdmin() {
