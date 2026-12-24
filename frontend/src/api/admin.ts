@@ -206,9 +206,9 @@ export interface RefreshResult {
 }
 
 export const repoAPI = {
-  /** Check GitHub now; force re-plans the current commit even if already handled. */
-  async refresh(repoId: string, force = false): Promise<RefreshResult> {
-    const res = await axios.post(`${API_URL}/repositories/${repoId}/refresh${force ? '?force=true' : ''}`, {}, { headers: authHeaders() })
+  /** Check GitHub now. force re-plans the current commit even if already handled; application only deploys that one. */
+  async refresh(repoId: string, params: { force?: true; application?: string } = {}): Promise<RefreshResult> {
+    const res = await axios.post(`${API_URL}/repositories/${repoId}/refresh`, {}, { params, headers: authHeaders() })
     return res.data
   },
 }

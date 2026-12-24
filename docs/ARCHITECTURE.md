@@ -33,8 +33,9 @@ React single-page app. Plans and applies run either as child processes of the se
 3. **Project sync.** A repository with a `project.yaml` (kind: Project) creates or updates its project:
    name, manifests folder, code repositories and the cloud accounts it requests. (`projectsync.go`)
 4. **Affected Applications.** Each Application is compared with the commit where it last ended well. It is
-   planned when its manifest, Group or code (directories, modules, Terragrunt includes) changed, when it
-   never ended well, or when something it depends on is planned. The rest is "unchanged". (`affected.go`)
+   planned when its code (directories, modules, Terragrunt includes) or what its manifests say about the plan
+   changed, when it never ended well, or when something it depends on is planned. The rest is "unchanged". A
+   merge with nothing to deploy (`access`, `syncPolicy`, descriptions) starts no rollout. (`affected.go`)
 5. **Rollout.** The rollout engine starts Applications in dependency order (`dependsOn`, then the rollout
    order); if a dependency fails or is rejected, its dependents are skipped. An applied Application whose
    code is gone (nothing left in `source.path`) gets a destroy plan with the code of its last apply; one

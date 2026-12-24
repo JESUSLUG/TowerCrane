@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
@@ -40,7 +41,10 @@ func TestAffectedApps(t *testing.T) {
 		return out
 	}
 	run := func(changed []string, settled map[string]db.Settled, err error) map[string]string {
-		return affectedApps(inputs(settled), "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return changed, err }, nil)
+		return affectedApps(inputs(settled), "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return changed, err },
+			func(file, _ string) (string, error) {
+				return strings.Replace(files[file], "cloudAccount: aws", "cloudAccount: old", 1), nil
+			})
 	}
 
 	r := run([]string{"modules/lambda/main.tf"}, nil, nil)
@@ -90,14 +94,14 @@ func TestAffectedAppsProjectEngine(t *testing.T) {
 	for _, a := range manifest.LoadIn(files, manifest.Layout{}).Apps {
 		in = append(in, appInputs{App: a, Files: files, Settled: db.Settled{ConfigSHA: "old", SourceSHA: "old"}, CodeRepo: "acme/cfg", CodeHead: "head"})
 	}
-	run := func(engine string, err error) map[string]string {
+	run := func(before string, err error) map[string]string {
 		return affectedApps(in, "acme/cfg", "head", func(_, _, _ string) ([]string, error) { return []string{"project.yaml"}, nil },
-			func(_, _ string) (string, error) { return engine, err })
+			func(_, _ string) (string, error) { return before, err })
 	}
-	if r := run(manifest.EngineTerraform, nil); r["a"] == "" || r["b"] != "" {
+	if r := run(strings.Replace(files["project.yaml"], "engine: opentofu", "engine: terraform", 1), nil); r["a"] == "" || r["b"] != "" {
 		t.Errorf("only a takes its engine from the project: %v", r)
 	}
-	if r := run(manifest.EngineOpenTofu, nil); len(r) != 0 {
+	if r := run(files["project.yaml"]+"  access:\n    - team: acme/x\n      role: member\n", nil); len(r) != 0 {
 		t.Errorf("the project changed, but not its engine: %v", r)
 	}
 	if r := run("", errors.New("github down")); r["a"] == "" || r["b"] != "" {
@@ -122,21 +126,89 @@ func TestAffectedAppsSeparateCodeRepo(t *testing.T) {
 	changes := map[string][]string{}
 	fn := func(repo, base, head string) ([]string, error) { return changes[repo+" "+base+" "+head], nil }
 
+	before := func(string, string) (string, error) {
+		return strings.Replace(cfg[".towercrane/svc.yaml"], "path: svc", "path: old", 1), nil
+	}
+
 	changes["acme/apps a1 a2"] = []string{"other/main.tf"}
-	if r := affectedApps(in, "acme/cfg", "c1", fn, nil); len(r) != 0 {
+	if r := affectedApps(in, "acme/cfg", "c1", fn, before); len(r) != 0 {
 		t.Errorf("another directory of the code repository: %v", r)
 	}
 	changes["acme/apps a1 a2"] = []string{"svc/main.tf"}
-	if r := affectedApps(in, "acme/cfg", "c1", fn, nil); r["svc@sb"] == "" {
+	if r := affectedApps(in, "acme/cfg", "c1", fn, before); r["svc@sb"] == "" {
 		t.Errorf("its code changed: %v", r)
 	}
+	in[0].CodeErr = errors.New("github down")
+	if r := affectedApps(in, "acme/cfg", "c1", fn, before); r["svc@sb"] != "could not read acme/apps: planning to be safe" {
+		t.Errorf("unreadable code must not look unchanged: %v", r)
+	}
+	in[0].CodeErr = nil
 	changes["acme/apps a1 a2"] = nil
 	changes["acme/cfg c1 c2"] = []string{".towercrane/svc.yaml"}
-	if r := affectedApps(in, "acme/cfg", "c2", fn, nil); r["svc@sb"] != "its manifest changed" {
+	if r := affectedApps(in, "acme/cfg", "c2", fn, before); r["svc@sb"] != "its manifest changed" {
 		t.Errorf("its manifest changed in the configuration repository: %v", r)
 	}
 	changes["acme/cfg c1 c2"] = []string{"svc/main.tf"} // same path, but in the config repository
-	if r := affectedApps(in, "acme/cfg", "c2", fn, nil); len(r) != 0 {
+	if r := affectedApps(in, "acme/cfg", "c2", fn, before); len(r) != 0 {
 		t.Errorf("a file of the configuration repository is not its code: %v", r)
+	}
+}
+
+// What only decides about a plan starts nothing, unless that Application has
+// something pending; and what was already tried waits for a retry or a "yes".
+func TestNothingToDeploy(t *testing.T) {
+	head := "apiVersion: towercrane.io/v1alpha1\nkind: "
+	files := map[string]string{
+		"project.yaml": head + "Project\nmetadata:\n  name: p\nspec:\n  cloudAccounts: [aws]\n  access:\n    - team: acme/x\n      role: member\n",
+		"ecr.yaml":     head + "Application\nmetadata:\n  name: ecr\nspec:\n  source:\n    path: ecr\n  syncPolicy:\n    apply: auto\n  editScope:\n    all: true\n",
+		"web.yaml":     head + "Application\nmetadata:\n  name: web\nspec:\n  source:\n    path: web\n",
+		"ecr/main.tf":  "", "web/main.tf": "",
+	}
+	old := map[string]string{
+		"project.yaml": strings.Split(files["project.yaml"], "  access")[0],
+		"ecr.yaml":     strings.Split(files["ecr.yaml"], "  syncPolicy")[0],
+	}
+	apps := manifest.LoadIn(files, manifest.Layout{}).Apps
+	item := func(app, status string) *db.RolloutItem {
+		return &db.RolloutItem{Application: app, Status: status, SourceSHA: "c1"}
+	}
+	run := func(pending string, prunes map[string]pruneItem, items []*db.RolloutItem, changed ...string) bool {
+		var in []appInputs
+		for _, a := range apps {
+			st := db.Settled{ConfigSHA: "c1", SourceSHA: "c1"}
+			if a.App == pending {
+				st = db.Settled{}
+			}
+			in = append(in, appInputs{App: a, Files: files, Settled: st, CodeRepo: "acme/cfg", CodeHead: "c2"})
+		}
+		changes := func(_, _, _ string) ([]string, error) { return changed, nil }
+		before := func(f, _ string) (string, error) { return old[f], nil }
+		ev := &evaluation{configRepo: "acme/cfg", configHead: "c2", projectFile: "project.yaml", inputs: in, prunes: prunes, changes: changes, before: before,
+			reasons: affectedApps(in, "acme/cfg", "c2", changes, before), latest: &db.Rollout{CommitSHA: "c1", Status: "running", Items: items}}
+		return ev.somethingNew()
+	}
+	items := []*db.RolloutItem{item("ecr", db.ItemAwaitingYes), item("web", db.ItemFailed)}
+	destroy := map[string]pruneItem{"web": {Destroy: true}}
+	pruned := []*db.RolloutItem{item("ecr", db.ItemApplied), {Application: "web", Status: db.ItemAwaitingYes, Prune: true}}
+	for name, c := range map[string]struct{ got, want bool }{
+		"syncPolicy and editScope of a settled one": {run("", nil, items, "ecr.yaml"), false},
+		"access, with a failed one":                 {run("web", nil, items, "README.md"), false},
+		"syncPolicy of a pending one":               {run("ecr", nil, items, "ecr.yaml"), true},
+		"syncPolicy of another than the failed one": {run("web", nil, items, "ecr.yaml"), false},
+		"code":              {run("", nil, items, "ecr/main.tf"), true},
+		"a new Application": {run("web", nil, items[:1], "README.md"), true},
+		"access in project.yaml, with a pending one": {run("web", nil, items, "project.yaml"), false},
+		"code just deleted":                          {run("", destroy, items, "web/main.tf"), true},
+		"its destroy already waits for a yes":        {run("", destroy, pruned, "README.md"), false},
+		"its code is back":                           {run("web", nil, pruned, "README.md"), true},
+		"one in the running rollout is gone":         {run("", nil, append(items, item("old", db.ItemWaiting)), "README.md"), true},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: something new = %v", name, c.got)
+		}
+	}
+	old["project.yaml"] = strings.Replace(files["project.yaml"], "[aws]", "[]", 1)
+	if !run("web", nil, items, "project.yaml") {
+		t.Error("a cloud account was added to the project: the failed one may work now")
 	}
 }

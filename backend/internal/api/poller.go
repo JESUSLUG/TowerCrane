@@ -100,15 +100,26 @@ func (p *Poller) pollOnce(ctx context.Context) {
 		log.Printf("poller: failed to list repositories: %v", err)
 		return
 	}
+	// The new commits of a poll go together: one rollout covers them all.
+	claimed := map[*models.Repository]string{}
 	for _, repo := range repos {
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		p.pollRepo(ctx, repo)
+		p.pollRepo(ctx, repo, claimed)
 	}
+	go func() {
+		if len(claimed) > 0 {
+			p.hooks.onClaimedCommits(claimed, "")
+		}
+		p.hooks.missed.Range(func(id, _ any) bool {
+			p.hooks.retryMissed(id.(string))
+			return ctx.Err() == nil
+		})
+	}()
 }
 
-func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository) {
+func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository, claimed map[*models.Repository]string) {
 	client, err := p.gh.Client(ctx, repo)
 	if err != nil {
 		log.Printf("poller: %s: %v", repo.FullName, err)
@@ -141,7 +152,9 @@ func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository) {
 			if _, err := p.hooks.snapshots.readSnapshot(ctx, p.gh, repo, sha); err != nil {
 				log.Printf("poller: %s: %v", repo.FullName, err)
 			}
-			go p.hooks.onDefaultBranchCommit(repo, sha)
+			if ok, err := p.hooks.claimCommit(repo, sha); err == nil && ok {
+				claimed[repo] = sha
+			}
 		}
 	}
 
@@ -213,7 +226,8 @@ type RefreshResult struct {
 // Refresh checks a repository right now instead of waiting for the next poll
 // ("Refresh"). A commit TowerCrane hasn't handled yet is processed
 // like a push; with force, the current commit is planned again even if it
-// was already handled ("Hard refresh").
+// was already handled ("Hard refresh"). It waits until it is decided what to
+// deploy, not for the rollout.
 func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force bool) (*RefreshResult, error) {
 	// A project checks its configuration repository and every source of
 	// code; any other repository, just itself.
@@ -222,12 +236,20 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 		repos = append(repos, sources...)
 	}
 	claimed := map[*models.Repository]string{}
+	read := true // every new commit was read before, for example by Refresh in Team
 	var head string
 	var heads []string
+	// The commits already claimed are deployed even if another repository fails.
+	giveUp := func(err error) (*RefreshResult, error) {
+		if len(claimed) > 0 {
+			go p.hooks.onClaimedCommits(claimed, "")
+		}
+		return nil, err
+	}
 	for _, r := range repos {
 		client, err := p.gh.Client(ctx, r)
 		if err != nil {
-			return nil, err
+			return giveUp(err)
 		}
 		branch := r.DefaultBranch
 		if branch == "" {
@@ -235,38 +257,64 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 		}
 		sha, err := p.headCommit(ctx, client.Raw(), r, branch)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", r.FullName, err)
+			return giveUp(fmt.Errorf("%s: %w", r.FullName, err))
 		}
 		if r.ID == repo.ID {
 			head = sha
 		}
 		heads = append(heads, fmt.Sprintf("%s (%s)", r.FullName, short(sha)))
+		last := p.hooks.snapshots.Get(r.ID)
 		ok, err := p.hooks.claimCommit(r, sha)
 		if err != nil {
-			return nil, err
+			return giveUp(err)
 		}
 		if ok {
 			claimed[r] = sha
+			read = read && last != nil && last.SHA == sha
 		} else if _, err := p.hooks.snapshots.readSnapshot(ctx, p.gh, r, sha); err != nil {
 			// Nothing new, but make sure the pages show this commit (e.g.
 			// the first Refresh after TowerCrane started).
-			return nil, err
+			return giveUp(err)
 		}
 	}
 
 	isProject, _ := p.hooks.projects.IsProject(repo.ID)
+	force = force && isProject
+	forced := ""
+	if force {
+		forced = repo.ID // hard refresh: plan everything again
+	}
+	started := 0
+	if len(claimed) > 0 || force {
+		var err error
+		if started, err = p.hooks.onClaimedCommits(claimed, forced); err != nil && started == 0 {
+			return nil, err
+		}
+	}
+	if isProject {
+		ok, err := p.hooks.retryMissed(repo.ID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			started++
+		}
+	}
 	switch {
-	case len(claimed) > 0:
-		go p.hooks.onClaimedCommits(claimed, "")
+	case force && started > 0:
+		return &RefreshResult{CommitSHA: head, Processing: true, Message: "Planning every Application of " + repo.FullName + " again (" + short(head) + ")"}, nil
+	case started > 0:
 		names := make([]string, 0, len(claimed))
 		for r, sha := range claimed {
 			names = append(names, fmt.Sprintf("%s (%s)", r.FullName, short(sha)))
 		}
+		if len(names) == 0 { // missed before
+			names = heads
+		}
 		sort.Strings(names)
 		return &RefreshResult{CommitSHA: head, Processing: true, Message: "New commits on " + strings.Join(names, ", ") + ": planning what they affect"}, nil
-	case force && isProject:
-		go p.hooks.onClaimedCommits(nil, repo.ID) // hard refresh: plan everything again
-		return &RefreshResult{CommitSHA: head, Processing: true, Message: "Planning every Application of " + repo.FullName + " again (" + short(head) + ")"}, nil
+	case len(claimed) > 0 && !read:
+		return &RefreshResult{CommitSHA: head, Message: "Updated, nothing to deploy: " + strings.Join(heads, ", ")}, nil
 	default:
 		return &RefreshResult{CommitSHA: head, Message: "Already up to date: " + strings.Join(heads, ", ")}, nil
 	}

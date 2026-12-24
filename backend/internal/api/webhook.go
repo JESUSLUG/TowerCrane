@@ -11,6 +11,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
@@ -43,6 +45,11 @@ type WebhookHandler struct {
 	snapshots    *SnapshotStore
 	projects     *db.ProjectStore
 	secret       string
+	deciding     sync.Map // project ID -> *sync.Mutex (see processPush)
+	// missed: projects whose new commits could not be evaluated (GitHub was
+	// down, TowerCrane restarted): project ID -> []db.RolloutCommit. The next
+	// poll or Refresh tries again.
+	missed sync.Map
 }
 
 func NewWebhookHandler(repoStore *db.RepositoryStore, userStore *db.UserStore, integrations *db.IntegrationStore,
@@ -245,33 +252,46 @@ func (h *WebhookHandler) onClaimedCommit(repo *models.Repository, sha string) {
 
 // onClaimedCommits keeps the new commits' files and rolls out every project
 // that uses any of those repositories, once. forceProject (a project's ID,
-// or "") is rolled out planning everything (Refresh with force).
-func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string, forceProject string) {
+// or "") is rolled out planning everything (Refresh with force). It returns
+// how many rollouts started, without waiting for them; the error, already
+// logged, says that some repository couldn't be read.
+func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string, forceProject string) (int, error) {
+	var failed error
 	ctx := context.Background()
 	projects := map[string][]db.RolloutCommit{} // project ID -> its new commits
 	for repo, sha := range commits {
 		if _, err := h.snapshots.readSnapshot(ctx, h.gh, repo, sha); err != nil {
 			log.Printf("webhook: %s: %v", repo.FullName, err)
+			failed = fmt.Errorf("%s: %w", repo.FullName, err)
 		}
 		ids, err := h.projects.ProjectsUsing(repo.ID)
 		if err != nil {
 			log.Printf("webhook: %s: %v", repo.FullName, err)
+			failed = err
 			continue
 		}
 		for _, id := range ids {
 			projects[id] = append(projects[id], db.RolloutCommit{RepositoryID: repo.ID, SHA: sha})
 		}
 	}
-	if forceProject != "" {
+	if _, ok := projects[forceProject]; forceProject != "" && !ok {
 		projects[forceProject] = nil
 	}
+	started := 0
 	for id, commits := range projects {
 		project, err := h.repoStore.GetRepositoryByID(id)
 		if err != nil {
 			continue
 		}
-		h.processPush(project, id == forceProject, commits)
+		ok, err := h.processPush(project, id == forceProject, commits)
+		if err != nil {
+			failed = err
+		}
+		if ok {
+			started++
+		}
 	}
+	return started, failed
 }
 
 // claimCommit records sha as handled; false means someone already did, or
@@ -307,15 +327,88 @@ func (h *WebhookHandler) claimCommit(repo *models.Repository, sha string) (bool,
 // ones the new commits can affect are planned (see affected.go) and the
 // rest are "unchanged".
 //
-// commits are the new commits behind it, if any.
-func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, commits []db.RolloutCommit) {
+// commits are the new commits behind it, if any. It returns whether a rollout
+// started: a merge without anything to deploy starts none.
+func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, commits []db.RolloutCommit) (bool, error) {
+	defer h.decide(project)()
+	v, again := h.missed.LoadAndDelete(project.ID)
+	if again {
+		commits = append(slices.Clone(v.([]db.RolloutCommit)), commits...)
+	}
+	ev, err := h.evaluate(project, planAll)
+	if err == nil && !again {
+		// Code that can't be read: maybe only for a moment. If it still can't
+		// the next time, its Applications are planned and show the problem,
+		// and the others go on.
+		err = ev.unread()
+	}
+	if err != nil {
+		h.missed.Store(project.ID, commits)
+		return false, err
+	}
+	if !planAll {
+		if !ev.somethingNew() {
+			log.Printf("rollout: %s %s: nothing to deploy", project.FullName, short(ev.configHead))
+			return false, nil
+		}
+		for _, in := range ev.inputs {
+			if why := ev.reasons[in.App.Metadata.Name]; why != "" {
+				log.Printf("rollout: %s %s: planning %s (%s)", project.FullName, short(ev.configHead), in.App.Metadata.Name, why)
+			}
+		}
+	}
+	return h.rollouts.Start(project, ev.configHead, ev.apps, ev.reasons, ev.codeHeads, ev.prunes, commits), nil
+}
+
+// RecheckAll makes the next poll or Refresh look at every project that was
+// already rolled out once, even without new commits: the last ones may have
+// arrived right before TowerCrane stopped.
+func (h *WebhookHandler) RecheckAll() {
+	projects, err := h.projects.List()
+	if err != nil {
+		log.Printf("rollout: %v", err)
+		return
+	}
+	for _, p := range projects {
+		if latest, err := h.rollouts.store.ListByRepository(p.ID, 1); err == nil && len(latest) > 0 {
+			h.missed.Store(p.ID, []db.RolloutCommit(nil))
+		}
+	}
+}
+
+// retryMissed evaluates a missed project again. It returns whether a rollout
+// started.
+func (h *WebhookHandler) retryMissed(projectID string) (bool, error) {
+	if _, ok := h.missed.Load(projectID); !ok {
+		return false, nil
+	}
+	project, err := h.repoStore.GetRepositoryByID(projectID)
+	if err != nil {
+		h.missed.Delete(projectID) // disconnected
+		return false, nil
+	}
+	return h.processPush(project, false, nil)
+}
+
+// decide lets one decision at a time run per project (each one compares with
+// the rollout the previous one started) and returns how to end it.
+func (h *WebhookHandler) decide(project *models.Repository) func() {
+	v, _ := h.deciding.LoadOrStore(project.ID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// evaluate reads a project at the current commits of its repositories.
+// With all (everything is planned anyway) nothing is compared: reasons is nil.
+func (h *WebhookHandler) evaluate(project *models.Repository, all bool) (*evaluation, error) {
 	ctx := context.Background()
 
 	// The configuration's files (manifests) at its current commit.
 	snap, err := h.snapshots.readSnapshot(ctx, h.gh, project, "")
 	if err != nil {
 		log.Printf("rollout: %s: %v", project.FullName, err)
-		return
+		return nil, fmt.Errorf("%s: %w", project.FullName, err)
 	}
 	configFiles, configHead := snap.Files, snap.SHA
 
@@ -350,6 +443,7 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, c
 			cs, err := h.snapshots.readSnapshot(ctx, h.gh, code, "")
 			if err != nil {
 				log.Printf("rollout: %s: %s: %v", project.FullName, code.FullName, err)
+				in.CodeRepo, in.CodeHead, in.CodeErr = code.FullName, "", err
 			} else {
 				in.Files, in.CodeRepo, in.CodeHead = mergeProjectFiles(configFiles, cs.Files, layout), code.FullName, cs.SHA
 				codeFiles = cs.Files
@@ -367,16 +461,24 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, c
 		inputs = append(inputs, in)
 	}
 
-	var reasons map[string]planReason // nil: plan everything
-	if !planAll {
-		reasons = affectedApps(inputs, project.FullName, configHead, h.compareFunc(ctx, project), h.engineFunc(ctx, project))
-		for _, in := range inputs {
-			if why := reasons[in.App.Metadata.Name]; why != "" {
-				log.Printf("rollout: %s %s: planning %s (%s)", project.FullName, short(configHead), in.App.Metadata.Name, why)
-			}
-		}
+	ev := &evaluation{configRepo: project.FullName, configHead: configHead, apps: rolled, inputs: inputs, codeHeads: codeHeads,
+		prunes: h.prunesFor(project, configHead, codeGone), changes: h.compareFunc(ctx, project), before: h.manifestFunc(ctx, project)}
+	if all {
+		return ev, nil
 	}
-	h.rollouts.Start(project, configHead, rolled, reasons, codeHeads, h.prunesFor(project, configHead, codeGone), commits)
+	ev.reasons = affectedApps(inputs, ev.configRepo, configHead, ev.changes, ev.before)
+	latest, err := h.rollouts.store.ListByRepository(project.ID, 1)
+	if err != nil {
+		log.Printf("rollout: %s: %v", project.FullName, err)
+		return nil, err
+	}
+	if len(latest) > 0 {
+		ev.latest = latest[0]
+	}
+	if pm, err := manifest.FindProject(configFiles); err == nil && pm != nil {
+		ev.projectFile = pm.File
+	}
+	return ev, nil
 }
 
 // prunesFor decides what the rollout does with the Applications whose code
@@ -435,12 +537,12 @@ func (h *WebhookHandler) compareFunc(ctx context.Context, project *models.Reposi
 	}
 }
 
-// engineFunc reads the engine of a project's manifest at an older commit
-// (one call per commit, cached for the rollout).
-func (h *WebhookHandler) engineFunc(ctx context.Context, project *models.Repository) engineFunc {
+// manifestFunc reads a manifest of a project at an older commit (one call per
+// file and commit, cached for the rollout).
+func (h *WebhookHandler) manifestFunc(ctx context.Context, project *models.Repository) manifestFunc {
 	type result struct {
-		engine string
-		err    error
+		content string
+		err     error
 	}
 	cache := map[string]result{}
 	return func(file, sha string) (string, error) {
@@ -448,15 +550,12 @@ func (h *WebhookHandler) engineFunc(ctx context.Context, project *models.Reposit
 		r, ok := cache[key]
 		if !ok {
 			var client *git.GitHubClient
-			var content string
 			if client, r.err = h.gh.Client(ctx, project); r.err == nil {
-				if content, r.err = client.GetFileContent(ctx, project.Owner, project.Name, sha, file); r.err == nil {
-					r.engine, r.err = manifest.ProjectEngine(content)
-				}
+				r.content, r.err = client.GetFileContent(ctx, project.Owner, project.Name, sha, file)
 			}
 			cache[key] = r
 		}
-		return r.engine, r.err
+		return r.content, r.err
 	}
 }
 

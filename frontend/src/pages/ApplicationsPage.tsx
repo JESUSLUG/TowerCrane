@@ -24,7 +24,7 @@ import type { MapApplication } from '../api/resourceMap'
 import { GroupCard } from '../components/GroupCloud'
 import { InstanceName, appNames } from '../components/InstanceName'
 import { useAuth } from '../hooks/useAuth'
-import { atLeast, can, canProject } from '../lib/roles'
+import { atLeast, can, canProject, canSomewhere } from '../lib/roles'
 import { syncStatus } from '../lib/status'
 import { engineLabel } from '../lib/engine'
 
@@ -117,6 +117,7 @@ export function ApplicationsPage() {
             <RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />
           </>
         }
+        actionsNote={canSomewhere(user, 'member', repo_id) && 'Refresh covers the manifests and code of every Application'}
       />
 
       {project && (

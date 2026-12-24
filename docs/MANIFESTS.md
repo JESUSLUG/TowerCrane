@@ -335,7 +335,8 @@ every first apply), the `reject` rules, the `editScope` of code changes and the 
 
 ## Applying
 
-TowerCrane polls GitHub (every 3 minutes by default; **Refresh** checks right away). After a new commit on the
+TowerCrane polls GitHub (every 3 minutes by default; **Refresh** checks
+right away, see [below](#refresh)). After a new commit on the
 default branch it plans the Applications the commit affects (see
 [Rollouts](#rollouts-and-dependson)).
 Two commits merged between two polls are planned together: a plan compares all the code with the cloud. Then:
@@ -348,13 +349,25 @@ Two commits merged between two polls are planned together: a plan compares all t
 | Some change `reject` | Nothing is applied, not even its other changes; its dependents are skipped |
 | Otherwise | Waits in "Waiting for your yes" until an **approver** of that Application confirms |
 
-Confirming applies **exactly the saved plan**. It is refused if the branch moved on since the
-plan (commits with only [local states](#local-state-in-git) don't count), and the policy is re-checked first.
+Confirming applies **exactly the saved plan**. It is refused if something the plan depends on was merged since then
+(the same as in [what starts a plan](#rollouts-and-dependson)), and the policy is re-checked first.
 
 **Emergency mode (admins only)** runs plan, apply or destroy on an Application without the
 policy. It requires typing the Application name, is recorded as EMERGENCY, and doesn't count as
 the policy's baseline: code outside the `editScope` still blocks the next plans until it is allowed or reverted. A normal destroy needs `editScope.all: true` and a rule that doesn't reject
 delete.
+
+### Refresh
+
+It reads the manifests and the code now, and plans what changed:
+
+| Where | Plans |
+|---|---|
+| The project, or any of its groups | Everything that changed in the project |
+| An Application | Only that one, followed by the ones that depend on it |
+
+In an Application, the changes of the others wait for the next poll. If it depends on another one that also has changes,
+nothing is planned and TowerCrane says so: refresh the project to deploy them in order.
 
 ### Planning again
 
@@ -365,8 +378,9 @@ what blocked a plan), nothing happens until there is a new plan:
 |---|---|---|---|
 | **Retry** or **Plan** in the rollout | approver of that Application | That Application, and the ones skipped because of another | Applied |
 | **Plan** in the Application | member of that Application | That Application | Waits for a "yes" |
-| **Refresh → Plan again** | approver of the whole project | Every Application of the project | Applied |
-| The next merge in the project | - | What it affects, and what hasn't ended well yet | Applied |
+| **Refresh → Plan again** in the project or a group | approver of the whole project | Every Application of the project | Applied |
+| **Refresh → Plan again** in the Application | member of that Application | That Application | Waits for a "yes" |
+| The next merge with something to deploy | - | What it affects, and what hasn't ended well yet | Applied |
 
 ### Status of an Application
 
@@ -703,13 +717,13 @@ spec:
 
 ## Rollouts and `dependsOn`
 
-Every merge (except one with only [local states](#local-state-in-git)) starts a **rollout**: all Applications of the commit, in an order where each one comes
+A merge with something to deploy starts a **rollout**: all Applications of the commit, in an order where each one comes
 after its `dependsOn`. Only the ones the commit can affect are planned: an Application is compared
 with the last commit where it ended well (applied, no changes or unchanged) and planned when any of its
-files changed since then (its directories, modules, Terragrunt includes such as `root.hcl`, its
-manifest or its Group's), when it never ended well, or when an Application it depends on is planned.
+files changed since then (its directories, modules, Terragrunt includes such as `root.hcl`, or what its
+manifests say about the plan), when it never ended well, or when an Application it depends on is planned.
 The rest show as **unchanged** (they count as done for their dependents); "Plan" on one plans it anyway,
-and a forced Refresh plans everything. An Application starts only once its dependencies were applied or had no
+and [Plan again](#planning-again) in the project plans everything. An Application starts only once its dependencies were applied or had no
 changes, so its plan already sees what they created. If a dependency fails, is rejected or
 discarded, its dependents are skipped. Admins can reorder Applications that don't depend on each
 other, pause and resume them, and approvers can retry theirs; `dependsOn` itself can only be bypassed in emergency mode.
@@ -717,6 +731,21 @@ An Application whose code was deleted is destroyed in its place in the rollout (
 wait for the destroy, and removed units that used it are destroyed first (see
 [Removing things](#removing-things-code-vs-manifests)).
 Cross-repository `dependsOn` is planned (issue #1).
+
+What each change in the manifests does:
+
+| Change | Plans |
+|---|---|
+| An Application's `source`, `variables` or `destination` | That Application |
+| An Application's `groups` | It, in the groups it is added to |
+| A Group's `cloudAccount` | The Applications of the group |
+| `spec.engine` in `project.yaml` | The Applications that take their engine from it |
+| `syncPolicy`, `editScope`, a Group's `after`, the project's `sources` or `cloudAccounts` | Nothing, unless the Application has changes that haven't ended well: then it is planned again, as this may unblock it |
+| `spec.access`, descriptions, labels, `display` | Nothing |
+
+A merge that plans nothing starts no rollout: TowerCrane uses the new manifests from then on, and **Refresh** says there is
+nothing to deploy. A plan that waits for a "yes" keeps waiting, and one that failed waits for a **Retry** or for a merge with
+something to deploy.
 
 ## Engines
 

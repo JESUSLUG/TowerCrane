@@ -633,8 +633,36 @@ func (oh *OperationHandler) runConfirmedApply(apply, plan *db.Operation, repo *m
 	oh.applySavedPlan(apply, plan, ws, env)
 }
 
-// applySavedPlan applies exactly the plan an approver saw. It refuses if the
-// default branch moved on since the plan was made and (outside emergencies)
+// changedSincePlan says what was merged since a plan that the plan depends on
+// ("" when nothing: it is still what would be planned now).
+func changedSincePlan(ws *appWorkspace, configDir, configSHA, codeSHA string) string {
+	if ws.Prune && codeSHA != ws.CodeSHA {
+		return "another version of its code was applied"
+	}
+	configRepo := "" // the code is in another repository
+	if configDir == ws.CodePath {
+		configRepo = ws.Code.FullName
+	}
+	in := appInputs{App: ws.App, Files: ws.Files, Settled: db.Settled{ConfigSHA: configSHA, SourceSHA: codeSHA}, CodeRepo: ws.Code.FullName, CodeHead: ws.CodeSHA}
+	why, err := touchesSince(in, configRepo, ws.ConfigSHA, func(repo, a, b string) ([]string, error) {
+		dir := configDir
+		if repo == ws.Code.FullName {
+			dir = ws.CodePath
+		}
+		files, err := git.ChangedFiles(dir, a, b)
+		return withoutState(files), err
+	}, func(file, sha string) (string, error) {
+		content, err := git.FileAt(configDir, sha, file)
+		return string(content), err
+	}, false)
+	if err != nil {
+		return err.Error()
+	}
+	return why
+}
+
+// applySavedPlan applies exactly the plan an approver saw. It refuses if
+// something it depends on was merged since the plan was made and (outside emergencies)
 // re-checks the whole policy, plan included. Called with the workspace lock
 // held.
 func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWorkspace, env []string) {
@@ -647,24 +675,13 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	if planCode == "" {
 		planCode = plan.CommitSHA
 	}
-	// A commit that only brings states (TowerCrane's own, see localstate.go)
-	// changes nothing of what was planned.
 	configDir := ws.CodePath
 	if !sameRepo(plan.ConfigRepo, ws.Code.FullName) && plan.ConfigRepo != "" {
 		configDir = git.WorkspacePath(plan.ConfigRepo)
 	}
-	switch {
-	case !onlyStateChanged(configDir, plan.CommitSHA, ws.ConfigSHA):
+	if why := changedSincePlan(ws, configDir, plan.CommitSHA, planCode); why != "" {
 		removePlanFile(plan.PlanFile)
-		oh.fail(apply, "", fmt.Sprintf(
-			"The manifests' default branch moved on since this plan (plan: %s, now: %s). Run a new plan and confirm that one.",
-			short(plan.CommitSHA), short(ws.ConfigSHA)))
-		return
-	case !onlyStateChanged(ws.CodePath, planCode, ws.CodeSHA):
-		removePlanFile(plan.PlanFile)
-		oh.fail(apply, "", fmt.Sprintf(
-			"%s's default branch moved on since this plan (plan: %s, now: %s). Run a new plan and confirm that one.",
-			ws.Code.FullName, short(planCode), short(ws.CodeSHA)))
+		oh.fail(apply, "", fmt.Sprintf("Merged since this plan (%s): %s. Run a new plan and confirm that one.", short(plan.CommitSHA), why))
 		return
 	}
 

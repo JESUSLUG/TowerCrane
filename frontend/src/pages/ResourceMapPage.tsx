@@ -18,7 +18,6 @@ import '@xyflow/react/dist/style.css'
 import { Box, Database, FileCode2, Lock, Network, Package, RefreshCw, Settings2, X, EyeOff, Pencil } from 'lucide-react'
 import { resourceMapAPI, type MapApplication, type MapNode, type MapNodeKind, type ResourceMap, type SyncStatus } from '../api/resourceMap'
 import { Layout } from '../components/Layout'
-import { RefreshButton } from '../components/RefreshButton'
 import { Card } from '../components/ui/Card'
 import { Button, ButtonLink } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
@@ -233,7 +232,6 @@ export function ResourceMapPage() {
               {!loading && <RefreshCw className="h-4 w-4" />}
               Reload map
             </Button>
-            <RefreshButton repoId={repositoryId} onProcessing={load} />
           </>
         }
       />

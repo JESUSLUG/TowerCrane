@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
 	"github.com/JESUSLUG/TowerCrane/backend/internal/manifest"
@@ -12,19 +13,25 @@ import (
 // compared with where it last ended well (applied, no changes or
 // unchanged): the manifests' commit and its code's commit (the same
 // repository, or its spec.source.repo). It is planned when its manifest or
-// Group changed, when the engine it takes from the Project manifest did (the
-// rest of that manifest, such as spec.access, changes no plan), when any of
+// Group changed something a plan depends on, or the engine it takes from the
+// Project manifest did (see manifest.Changes: syncPolicy, editScope or
+// spec.access, for example, change no plan), when any of
 // its code changed (directories, modules, Terragrunt includes such as
 // root.hcl), when it never ended well, or when an Application it depends on
 // is planned (its inputs may change). The rest is "unchanged".
+//
+// Without anything to plan there is no rollout. Nor when everything that
+// would be planned was already tried by the latest rollout and nothing about
+// it changed since (see somethingNew): it waits for a retry or a "yes", which
+// a commit about something else must not take away.
 
 // changesFunc returns the files changed in a repository between two
 // commits, or an error (then the Application is planned, to be safe).
 type changesFunc func(repo, base, head string) ([]string, error)
 
-// engineFunc returns the engine a Project manifest set at a commit, or an
-// error (then the Application is planned, to be safe).
-type engineFunc func(file, sha string) (string, error)
+// manifestFunc returns a manifest at an older commit of the configuration
+// repository, or an error (then the Application is planned, to be safe).
+type manifestFunc func(file, sha string) (string, error)
 
 // planReason says why an Application is planned; "" means unchanged.
 type planReason = string
@@ -36,10 +43,11 @@ type appInputs struct {
 	Settled  db.Settled        // where it last ended well (zero: never)
 	CodeRepo string            // full name of its code repository
 	CodeHead string            // its code's current commit
+	CodeErr  error             // its code could not be read
 }
 
 // affectedApps decides, for every Application, whether the rollout plans it.
-func affectedApps(inputs []appInputs, configRepo, configHead string, changes changesFunc, engineAt engineFunc) map[string]planReason {
+func affectedApps(inputs []appInputs, configRepo, configHead string, changes changesFunc, before manifestFunc) map[string]planReason {
 	reasons := map[string]planReason{}
 	for _, in := range inputs {
 		name := in.App.Metadata.Name
@@ -47,7 +55,7 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 			reasons[name] = "never applied by a rollout"
 			continue
 		}
-		if why, err := touchesSince(in, configRepo, configHead, changes, engineAt); err != nil {
+		if why, err := touchesSince(in, configRepo, configHead, changes, before, false); err != nil {
 			reasons[name] = err.Error() + ": planning to be safe"
 		} else if why != "" {
 			reasons[name] = why
@@ -76,8 +84,10 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 	}
 }
 
-// touchesSince says what changed for one Application since it settled.
-func touchesSince(in appInputs, configRepo, configHead string, changes changesFunc, engineAt engineFunc) (string, error) {
+// touchesSince says what changed for one Application since in.Settled that its
+// plan depends on; with policy, also what decides over that plan (such as
+// syncPolicy).
+func touchesSince(in appInputs, configRepo, configHead string, changes changesFunc, before manifestFunc, policy bool) (string, error) {
 	compare := func(repo, base, head string) ([]string, error) {
 		if base == head {
 			return nil, nil
@@ -88,29 +98,31 @@ func touchesSince(in appInputs, configRepo, configHead string, changes changesFu
 		}
 		return files, nil
 	}
+	if in.CodeErr != nil {
+		return "", fmt.Errorf("could not read %s", in.CodeRepo)
+	}
 	configChanged, err := compare(configRepo, in.Settled.ConfigSHA, configHead)
 	if err != nil {
 		return "", err
 	}
+	manifests := map[string]string{in.App.File: "its manifest", in.App.GroupFile: "its group", in.App.ProjectFile: "the project's engine"}
+	delete(manifests, "")
 	for _, p := range configChanged {
-		if p == in.App.File {
-			return "its manifest changed", nil
+		what, ok := manifests[p]
+		if !ok {
+			continue
 		}
-		if in.App.GroupFile != "" && p == in.App.GroupFile {
-			return "its group changed", nil
+		old, err := before(p, in.Settled.ConfigSHA)
+		if err != nil {
+			return "", fmt.Errorf("could not read %s at %s", p, short(in.Settled.ConfigSHA))
 		}
-		if in.App.ProjectFile != "" && p == in.App.ProjectFile {
-			before, err := engineAt(p, in.Settled.ConfigSHA)
-			if err != nil {
-				return "", fmt.Errorf("could not read the engine in %s at %s", p, short(in.Settled.ConfigSHA))
-			}
-			if before != in.App.EngineName() {
-				return "the project's engine changed", nil
-			}
+		if plan, decides := manifest.Changes(old, in.Files[p]); plan || (policy && decides) {
+			return what + " changed", nil
 		}
 	}
 
-	codeChanged := configChanged // code in the configuration repository
+	// Code in the configuration repository.
+	codeChanged := slices.DeleteFunc(slices.Clone(configChanged), func(p string) bool { return manifests[p] != "" })
 	if !sameRepo(in.CodeRepo, configRepo) {
 		base := in.Settled.SourceSHA
 		if base == "" {
@@ -131,4 +143,92 @@ func touchesSince(in appInputs, configRepo, configHead string, changes changesFu
 		return fmt.Sprintf("%s and %d more file(s) changed", where, len(own)-1), nil
 	}
 	return "", nil
+}
+
+// evaluation is what a project's current commits mean for its Applications.
+type evaluation struct {
+	configRepo, configHead string
+	// projectFile is the Project manifest ("" without one).
+	projectFile string
+	apps        []*manifest.Application // without the ones of a Job
+	inputs      []appInputs
+	codeHeads   map[string]codeHead
+	prunes      map[string]pruneItem
+	latest      *db.Rollout // nil: none yet
+	reasons     map[string]planReason
+	changes     changesFunc
+	before      manifestFunc
+}
+
+// unread returns why some Application's code could not be read, if any.
+func (e *evaluation) unread() error {
+	for _, in := range e.inputs {
+		if in.CodeErr != nil {
+			return fmt.Errorf("%s: %w", in.CodeRepo, in.CodeErr)
+		}
+	}
+	return nil
+}
+
+// somethingNew reports whether a rollout would do anything the latest one
+// didn't already try.
+func (e *evaluation) somethingNew() bool {
+	tried := map[string]*db.RolloutItem{}
+	if e.latest != nil {
+		declared := map[string]bool{}
+		for _, in := range e.inputs {
+			declared[in.App.Metadata.Name] = true
+		}
+		for _, it := range e.latest.Items {
+			tried[it.Application] = it
+			if e.latest.Status == "running" && !db.ItemFinished(it.Status) && !declared[it.Application] {
+				return true // it must not go on with an Application that is gone
+			}
+		}
+	}
+	for _, in := range e.inputs {
+		if e.newFor(in, tried[in.App.Metadata.Name]) {
+			return true
+		}
+	}
+	return false
+}
+
+// newFor reports whether an Application has to be planned for something that
+// came after its item in the latest rollout (nil: it isn't there).
+func (e *evaluation) newFor(in appInputs, it *db.RolloutItem) bool {
+	prune, gone := e.prunes[in.App.Metadata.Name]
+	if (gone && prune.Status != "") || (!gone && e.reasons[in.App.Metadata.Name] == "") {
+		return false // nothing to plan
+	}
+	if it == nil || it.Prune != prune.Destroy {
+		return true
+	}
+	in.Settled = db.Settled{ConfigSHA: e.latest.CommitSHA, SourceSHA: it.SourceSHA}
+	if it.ConfigSHA != "" {
+		in.Settled.ConfigSHA = it.ConfigSHA
+	}
+	if it.Prune {
+		in.Settled.SourceSHA = in.CodeHead // its code is still gone
+	}
+	if why, err := touchesSince(in, e.configRepo, e.configHead, e.changes, e.before, true); err != nil || why != "" {
+		return true
+	}
+	if e.projectFile == "" || in.Settled.ConfigSHA == e.configHead {
+		return false
+	}
+	// What may unblock it, such as a cloud account added to the project.
+	files, err := e.changes(e.configRepo, in.Settled.ConfigSHA, e.configHead)
+	if err != nil {
+		return true
+	}
+	if !slices.Contains(files, e.projectFile) {
+		return false
+	}
+	old, err := e.before(e.projectFile, in.Settled.ConfigSHA)
+	if err != nil {
+		return true
+	}
+	_, policy := manifest.Changes(old, in.Files[e.projectFile])
+	return policy
 }

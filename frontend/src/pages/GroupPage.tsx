@@ -10,13 +10,13 @@ import { CommitRef } from '../components/ui/CommitRef'
 import { MetaLine } from '../components/ui/MetaLine'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { CodeBlock } from '../components/ui/CodeBlock'
-import { RefreshButton } from '../components/RefreshButton'
 import { timeAgo } from '../lib/utils'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
+import { RefreshButton } from '../components/RefreshButton'
 import { RolloutPanel } from '../components/RolloutPanel'
 import { useAuth } from '../hooks/useAuth'
-import { atLeast, can } from '../lib/roles'
+import { atLeast, can, canSomewhere } from '../lib/roles'
 import { cloudAccountStatus } from '../components/GroupCloud'
 import { ApplicationGrid } from './ApplicationsPage'
 import { JobsPanel } from '../components/JobsPanel'
@@ -75,6 +75,7 @@ export function GroupPage() {
             }
             description={group.description}
             actions={<RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />}
+            actionsNote={canSomewhere(user, 'member', repo_id) && 'Refresh covers every Application of the project, not only this group'}
           />
 
           {/* First thing in a group: its Applications. (The kind: Diagram view is switched off for now.) */}

@@ -134,7 +134,8 @@ export function ApplicationPage() {
                 <RefreshingHint show={refreshing} />
               </>
             }
-            actions={<RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />}
+            actions={<RefreshButton repoId={repo_id} application={app.name} onStarted={started} onProcessing={() => setTimeout(load, 2000)} />}
+            actionsNote={canPlan && 'Refresh covers only this Application, and the ones that depend on it'}
           />
 
           {/* What this Application relates to */}

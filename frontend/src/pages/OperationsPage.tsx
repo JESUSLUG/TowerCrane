@@ -28,7 +28,6 @@ import { atLeast, can, canSomewhere } from '../lib/roles';
 import { operationStatus } from '../lib/status';
 import { useAuth } from '../hooks/useAuth';
 import { apiError } from '../api/admin';
-import { RefreshButton } from '../components/RefreshButton';
 import { InstanceName } from '../components/InstanceName';
 import { AwaitingYesCard, RunOperationCard } from '../components/operations';
 import { OperationOutput } from '../components/OperationOutput';
@@ -102,7 +101,6 @@ export function OperationsPage() {
         back={repositoryId ? { to: `/projects/${repositoryId}`, label: 'Project' } : undefined}
         title="Operations"
         description="TowerCrane plans every Application after each merge. Plans of apply: manual Applications (and every first apply) wait here for a “yes”."
-        actions={repositoryId && <RefreshButton repoId={repositoryId} onProcessing={() => setTimeout(loadOperations, 1500)} />}
       />
 
       {error && <Alert className="mb-6">{error}</Alert>}
