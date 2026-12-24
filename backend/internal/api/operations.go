@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -42,6 +43,9 @@ type OperationHandler struct {
 	// discarded (apply = nil).
 	onPlanResolved func(planID string, apply *db.Operation)
 
+	// locks are the admins' emergency stops (see locks.go).
+	locks *db.LockStore
+
 	// projects resolves an Application's code repository (spec.source.repo).
 	projects *db.ProjectStore
 
@@ -60,6 +64,9 @@ type OperationRequest struct {
 	// Confirm must repeat the Application name for emergency apply/destroy,
 	// as a deliberate second step.
 	Confirm string `json:"confirm"`
+	// Lock also locks the Application, before the apply or destroy starts
+	// (admins only, see locks.go).
+	Lock bool `json:"lock"`
 }
 
 type OperationResponse struct {
@@ -127,13 +134,12 @@ func (oh *OperationHandler) ExecutePlan(c *gin.Context)    { oh.createAndRun(c, 
 func (oh *OperationHandler) ExecuteApply(c *gin.Context)   { oh.createAndRun(c, "apply") }
 func (oh *OperationHandler) ExecuteDestroy(c *gin.Context) { oh.createAndRun(c, "destroy") }
 
-// roleFor is the role each operation needs on its Application.
+// roleFor is the role each operation needs on its Application. Applying and
+// destroying by hand is for emergencies: changes are applied by saying "yes" to
+// their plan, and an Application is destroyed by deleting its code.
 func roleFor(opType string) auth.Role {
-	switch opType {
-	case "plan":
+	if opType == "plan" {
 		return auth.RoleMember
-	case "apply":
-		return auth.RoleApprover
 	}
 	return auth.RoleAdmin
 }
@@ -161,6 +167,10 @@ func (oh *OperationHandler) createAndRun(c *gin.Context, opType string) {
 	if !canUse(c, roleFor(opType), req.RepositoryID, req.Application, "Application not found") {
 		return
 	}
+	if opType != "plan" && !req.Emergency {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "run a plan and say \"yes\" to it; " + opType + " by hand is only for emergencies"})
+		return
+	}
 	if req.Emergency {
 		if !accessFrom(c).IsAdmin() {
 			c.JSON(http.StatusForbidden, gin.H{"error": "only admins can run emergency operations"})
@@ -172,10 +182,28 @@ func (oh *OperationHandler) createAndRun(c *gin.Context, opType string) {
 		}
 	}
 
+	if req.Lock && opType == "plan" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a plan doesn't lock the Application"})
+		return
+	}
+
 	repo, err := oh.repositoryStore.GetRepositoryByID(req.RepositoryID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "repository not found"})
 		return
+	}
+	if req.Lock {
+		// Before the operation starts, and kept even if it fails.
+		l := &db.Lock{RepositoryID: repo.ID, Scope: db.LockApplication, Name: req.Application,
+			Reason: map[string]string{"destroy": "destroyed on purpose", "apply": "after an emergency apply"}[opType], CreatedBy: actorName(oh.userStore, userID)}
+		added, err := oh.locks.Add(l)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to lock it, so nothing was started"})
+			return
+		}
+		if added { // else it was already locked: that lock stays
+			log.Printf("locks: %s locked application %q of %s: %s", l.CreatedBy, l.Name, repo.FullName, l.Reason)
+		}
 	}
 
 	logMsg := fmt.Sprintf("Initializing %s operation...", opType)
@@ -197,7 +225,7 @@ func (oh *OperationHandler) createAndRun(c *gin.Context, opType string) {
 		return
 	}
 
-	go oh.run(operation, repo)
+	go oh.runWith(operation, repo, runOptions{})
 
 	c.JSON(http.StatusAccepted, toOperationResponse(operation))
 }
@@ -261,6 +289,13 @@ func (oh *OperationHandler) ConfirmPlan(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "repository not found"})
 		return
+	}
+
+	if !plan.Emergency {
+		if why := oh.lockError(repo.ID, plan.Application); why != "" { // the plan keeps waiting
+			c.JSON(http.StatusConflict, gin.H{"error": why})
+			return
+		}
 	}
 
 	claimed, err := oh.operationStore.ClaimConfirmation(plan.ID, "Confirmed: applying this plan")
@@ -347,10 +382,6 @@ type runOptions struct {
 	job bool
 }
 
-func (oh *OperationHandler) run(operation *db.Operation, repo *models.Repository) {
-	oh.runWith(operation, repo, runOptions{})
-}
-
 // fail completes an operation as failed.
 func (oh *OperationHandler) fail(op *db.Operation, output, msg string) {
 	oh.complete(op, "failed", output, msg)
@@ -417,6 +448,13 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		return
 	}
 
+	if operation.Type != "plan" {
+		if why := oh.lockedNow(operation); why != "" {
+			oh.fail(operation, "", why)
+			return
+		}
+	}
+
 	switch operation.Type {
 	case "plan":
 		if err := oh.checkState(operation, ws, executor, live); err != nil {
@@ -438,8 +476,8 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		oh.afterPlan(operation, repo, ws, env, executor, dec, result, opts)
 
 	case "apply":
-		// A direct apply (approver's explicit decision): plan, check the
-		// plan, then apply exactly that plan.
+		// Without a "yes": an admin's emergency, or a Job. Plan, check the
+		// plan (outside emergencies), then apply exactly that plan.
 		if !operation.Emergency && !dec.Allowed() {
 			oh.fail(operation, "", dec.Describe())
 			return
@@ -465,13 +503,18 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 				oh.fail(operation, result.Output, "Plan check failed, refusing to apply: "+err.Error())
 				return
 			}
-			// A direct Apply is an explicit "yes": manual is fine, reject
-			// (and editScope violations) are not.
+			// The merged Job is the "yes": manual is fine, reject (and
+			// editScope violations) are not.
 			if why := review.blockedReason(); why != "" {
 				removePlanFile(planFilePath(operation.ID))
 				oh.fail(operation, result.Output, why)
 				return
 			}
+		}
+		if why := oh.lockedNow(operation); why != "" { // locked while it planned
+			removePlanFile(planFilePath(operation.ID))
+			oh.fail(operation, result.Output, why)
+			return
 		}
 		applied, err := executor.ApplyPlan(planFilePath(operation.ID))
 		oh.keepState(operation, ws, live)
@@ -487,20 +530,16 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 		oh.complete(operation, "success", applied.Output, "")
 
 	case "destroy":
-		jobDestroy := opts.job && dec.App.Spec.Lifecycle == manifest.LifecycleJob
-		if !operation.Emergency && !jobDestroy {
-			if !dec.Allowed() {
-				oh.fail(operation, "", dec.Describe())
-				return
-			}
-			allDelete := dec.App.Decide([]manifest.PlannedChange{{Address: "*", Action: manifest.ActionDelete}})
-			if !dec.App.Spec.EditScope.All || allDelete.Apply == manifest.ApplyReject {
-				oh.fail(operation, "", "Blocked: destroying needs the Application to declare editScope.all: true and a syncPolicy rule that doesn't reject delete (or an admin emergency destroy).")
-				return
-			}
+		if !operation.Emergency && !(opts.job && dec.App.Spec.Lifecycle == manifest.LifecycleJob) {
+			oh.fail(operation, "", "Only an admin's emergency destroys an Application by hand. Delete its code to destroy it.")
+			return
 		}
 		if err := oh.checkState(operation, ws, executor, live); err != nil {
 			oh.fail(operation, "", err.Error())
+			return
+		}
+		if why := oh.lockedNow(operation); why != "" {
+			oh.fail(operation, "", why)
 			return
 		}
 		result, err := executor.Destroy()
@@ -563,6 +602,17 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		return
 	}
 	review, err := reviewPlan(executor, plan.PlanFile, dec)
+	// Why a change that would be applied automatically needs a "yes" now.
+	hold := ""
+	if opts.auto {
+		if oh.lockError(plan.RepositoryID, plan.Application) != "" {
+			hold = "Planned while it was locked: once unlocked, it waits for an approver's yes"
+		} else if !plan.Prune {
+			if destroyed, err := oh.operationStore.DestroyedSinceApply(plan.RepositoryID, plan.Application); err != nil || destroyed {
+				hold = "It was destroyed: creating it again waits for an approver's yes"
+			}
+		}
+	}
 	switch {
 	case err != nil:
 		plan.PolicyNote = "Apply blocked: the plan check failed: " + err.Error()
@@ -573,7 +623,7 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 		if plan.Prune {
 			plan.PolicyNote += "\n  - its code was deleted, but its syncPolicy rejects destroying it: its resources stay in the cloud"
 		}
-	case opts.auto && review.Decision.Apply == manifest.ApplyAuto && !dec.Onboarding:
+	case opts.auto && review.Decision.Apply == manifest.ApplyAuto && !dec.Onboarding && hold == "":
 		plan.PolicyNote = "syncPolicy says auto for every change in this plan: applying automatically"
 		finish()
 		apply := &db.Operation{
@@ -601,6 +651,8 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 			plan.PolicyNote = describeWaiting("Its code was deleted: destroying it waits for an approver's yes:", review.Decision)
 		case review.Decision.Apply == manifest.ApplyManual:
 			plan.PolicyNote = describeWaiting("Waiting for an approver's yes:", review.Decision)
+		case hold != "":
+			plan.PolicyNote = hold
 		default:
 			plan.PolicyNote = "Waiting for an approver's yes"
 		}
@@ -729,6 +781,11 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 	if err := verifyPlanFile(plan); err != nil {
 		removePlanFile(plan.PlanFile)
 		oh.fail(apply, "", err.Error())
+		return
+	}
+	if why := oh.lockedNow(apply); why != "" { // locked since the "yes"
+		removePlanFile(plan.PlanFile)
+		oh.fail(apply, "", why)
 		return
 	}
 	result, err := executor.ApplyPlan(plan.PlanFile)

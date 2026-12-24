@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Boxes, Layers, Link2, Settings2, SlidersHorizontal } from 'lucide-react'
 import { Layout } from '../components/Layout'
+import { useLocks } from '../api/locks'
+import { LockBadge } from '../components/Lock'
 import { Card, CardBody } from '../components/ui/Card'
 import { Button, ButtonLink } from '../components/ui/Button'
 import { ProjectSettings } from '../components/ProjectSettings'
@@ -188,6 +190,7 @@ export function ApplicationGrid({ repoId, apps }: { repoId: string; apps: MapApp
 }
 
 function ApplicationCard({ repoId, app }: { repoId: string; app: MapApplication }) {
+  const lock = useLocks(repoId).ofApp(app.name)
   return (
     <Link
       to={`/projects/${repoId}/apps/${encodeURIComponent(app.name)}`}
@@ -195,11 +198,14 @@ function ApplicationCard({ repoId, app }: { repoId: string; app: MapApplication 
     >
       <Card className="h-full transition group-hover:border-primary/40 group-hover:shadow-pop">
         <CardBody className="space-y-3">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <p className="min-w-0 truncate font-mono text-base font-semibold text-ink group-hover:text-primary">
               <InstanceName name={app.name} />
             </p>
-            <StatusBadge {...syncStatus[app.status ?? 'unknown']} />
+            <span className="flex flex-shrink-0 items-center gap-1.5">
+              <LockBadge lock={lock} />
+              <StatusBadge {...syncStatus[app.status ?? 'unknown']} />
+            </span>
           </div>
           <ApplicationMeta app={app} />
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-3 text-xs text-muted">

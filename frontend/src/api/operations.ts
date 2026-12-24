@@ -10,6 +10,8 @@ export interface OperationRequest {
   emergency?: boolean;
   /** Emergency apply/destroy: must repeat the Application name. */
   confirm?: string;
+  /** Admins only: also lock the Application before it starts. */
+  lock?: boolean;
 }
 
 type PlanRequest = OperationRequest;

@@ -15,6 +15,8 @@ import { rolloutItemStatus, rolloutStatus } from '../lib/status'
 import { cn } from '../lib/utils'
 import { OperationLog } from './OperationLog'
 import { toast } from '../lib/toast'
+import { useLocks } from '../api/locks'
+import { LockBadge } from './Lock'
 import { InstanceName, appNames, splitInstance } from './InstanceName'
 
 const retryable: RolloutItemStatus[] = ['failed', 'blocked', 'rejected', 'discarded', 'skipped', 'unchanged']
@@ -75,6 +77,7 @@ export function RolloutPanel({
   onChange?: () => void
 }) {
   const { rollouts, error: loadError, reload: load } = useRollouts(repoId, onChange)
+  const { ofApp } = useLocks(repoId)
   const [busy, setBusy] = useState<string | null>(null)
   const [openLogs, setOpenLogs] = useState<Set<string>>(new Set())
   const toggleLogs = (app: string) =>
@@ -177,6 +180,7 @@ export function RolloutPanel({
                             Code deleted
                           </Badge>
                         )}
+                        {(item.status === 'waiting' || item.status === 'awaiting_yes') && <LockBadge lock={ofApp(item.application)} />}
                         {item.paused && <Badge tone="attention">Paused</Badge>}
                         {item.source_sha && item.source_repo && item.source_repo !== latest.config_repo && (
                           <MetaLine items={[<CommitRef label="code" repo={item.source_repo} sha={item.source_sha} link />]} />

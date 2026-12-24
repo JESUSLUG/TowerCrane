@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -74,6 +75,10 @@ func (r *JobRunner) Run(repo *models.Repository, job *manifest.Job, action, trig
 		r.mu.Unlock()
 	}
 
+	if why := r.ops.lockError(repo.ID, job.Instance()); why != "" {
+		release()
+		return nil, errors.New(why)
+	}
 	if userID == "" {
 		userID = repo.ConnectedBy
 	}
@@ -247,6 +252,21 @@ func (r *JobRunner) evaluate(repo *models.Repository, job *manifest.Job, now tim
 	}
 
 	d := decideJob(job, st, now)
+	if d.action != "" {
+		if why := r.ops.lockError(repo.ID, job.Instance()); why != "" {
+			// A late apply doesn't run after unlocking. A late destroy does,
+			// as always: its schedule isn't marked as done.
+			if d.action == "apply" {
+				r.store.SetCheckedAt(repo.ID, name, "apply", now)
+				finished := now.UTC()
+				r.store.CreateRun(&db.JobRun{
+					RepositoryID: repo.ID, Job: name, Application: job.Instance(), Action: "apply", Trigger: d.trigger,
+					Status: db.JobRunSkipped, FinishedAt: &finished, Message: why,
+				})
+			}
+			return
+		}
+	}
 	if d.checkedDestroy {
 		r.store.SetCheckedAt(repo.ID, name, "destroy", now)
 	}

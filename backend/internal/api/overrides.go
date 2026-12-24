@@ -75,15 +75,7 @@ func (h *OverrideHandler) Set(c *gin.Context) {
 		return
 	}
 
-	who := c.GetString("user_id")
-	if u, err := h.userStore.GetUserByID(who); err == nil {
-		switch {
-		case u.GitHubLogin.Valid && u.GitHubLogin.String != "":
-			who = "@" + u.GitHubLogin.String
-		case u.Email != "":
-			who = u.Email
-		}
-	}
+	who := actorName(h.userStore, c.GetString("user_id"))
 	o := &db.CloudAccountOverride{
 		RepositoryID: repo.ID, Group: group.Metadata.Name, CloudAccountID: acct.ID, CloudAccount: acct.Name,
 		DeclaredAccount: group.Spec.CloudAccount, Reason: reason, CreatedBy: who, CreatedAt: time.Now().UTC(),
