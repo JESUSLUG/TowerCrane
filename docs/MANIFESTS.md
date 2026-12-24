@@ -723,7 +723,7 @@ with the last commit where it ended well (applied, no changes or unchanged) and 
 files changed since then (its directories, modules, Terragrunt includes such as `root.hcl`, or what its
 manifests say about the plan), when it never ended well, or when an Application it depends on is planned.
 The rest show as **unchanged** (they count as done for their dependents); "Plan" on one plans it anyway,
-and a forced Refresh plans everything. An Application starts only once its dependencies were applied or had no
+and [Plan again](#planning-again) in the project plans everything. An Application starts only once its dependencies were applied or had no
 changes, so its plan already sees what they created. If a dependency fails, is rejected or
 discarded, its dependents are skipped. Admins can reorder Applications that don't depend on each
 other, pause and resume them, and approvers can retry theirs; `dependsOn` itself can only be bypassed in emergency mode.
