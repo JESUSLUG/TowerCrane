@@ -83,6 +83,9 @@ type RolloutItem struct {
 	// SourceRepo ("owner/name") its repository.
 	SourceSHA  string `json:"source_sha,omitempty"`
 	SourceRepo string `json:"source_repo,omitempty"`
+	// ConfigSHA: the manifests' commit of an item that was planned again on
+	// its own with newer commits ("": the rollout's). See Replan.
+	ConfigSHA string `json:"-"`
 	// Prune: the Application's code was deleted (nothing left in
 	// source.path), so this item plans to destroy it with the code of its
 	// last apply.
@@ -141,6 +144,7 @@ func (s *RolloutStore) CreateTables() error {
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS source_sha VARCHAR(40);
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS source_repo VARCHAR(255);
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS prune BOOLEAN NOT NULL DEFAULT FALSE;
+	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS config_sha VARCHAR(40);
 	ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS commits TEXT NOT NULL DEFAULT '[]';
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS announced VARCHAR(80) NOT NULL DEFAULT '';
 	`)
@@ -212,7 +216,7 @@ func nonNilStrings(s []string) []string {
 func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 	rows, err := s.db.Query(`SELECT rollout_id, application, position, depends_on, status, paused,
 		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at, prune, announced,
-		COALESCE(source_sha, ''), COALESCE(source_repo, '')
+		COALESCE(source_sha, ''), COALESCE(source_repo, ''), COALESCE(config_sha, '')
 		FROM rollout_items WHERE rollout_id = $1 ORDER BY position, application`, rolloutID)
 	if err != nil {
 		return nil, err
@@ -224,7 +228,7 @@ func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 		var deps string
 		if err := rows.Scan(&it.RolloutID, &it.Application, &it.Position, &deps, &it.Status, &it.Paused,
 			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt, &it.Prune, &it.Announced,
-			&it.SourceSHA, &it.SourceRepo); err != nil {
+			&it.SourceSHA, &it.SourceRepo, &it.ConfigSHA); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(deps), &it.DependsOn)
@@ -286,6 +290,31 @@ func (s *RolloutStore) UpdateItem(it *RolloutItem) error {
 	return err
 }
 
+// Replan puts items back in the queue of their rollout to be planned with
+// newer commits (their ConfigSHA and SourceSHA), as one change. commits are
+// the ones its pull request comments are about from now on.
+func (s *RolloutStore) Replan(r *Rollout, items []*RolloutItem, commits []RolloutCommit) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	for _, it := range items {
+		if _, err := tx.Exec(`UPDATE rollout_items SET status = $1, plan_op_id = NULL, apply_op_id = NULL, message = NULL,
+			config_sha = NULLIF($2, ''), source_sha = NULLIF($3, ''), source_repo = NULLIF($4, ''), updated_at = $5
+			WHERE rollout_id = $6 AND application = $7`,
+			ItemWaiting, it.ConfigSHA, it.SourceSHA, it.SourceRepo, now, r.ID, it.Application); err != nil {
+			return err
+		}
+	}
+	data, _ := json.Marshal(commits)
+	if _, err := tx.Exec(`UPDATE rollouts SET status = 'running', commits = $1, updated_at = $2 WHERE id = $3`, string(data), now, r.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // SetAnnounced records that an item's outcome was commented (AnnounceKey).
 func (s *RolloutStore) SetAnnounced(it *RolloutItem, key string) error {
 	_, err := s.db.Exec(`UPDATE rollout_items SET announced = $1 WHERE rollout_id = $2 AND application = $3`,
@@ -339,7 +368,7 @@ type Settled struct {
 func (s *RolloutStore) LastSettled(repoID, application string) (Settled, error) {
 	var st Settled
 	var status string
-	err := s.db.QueryRow(`SELECT r.commit_sha, COALESCE(o.source_commit_sha, i.source_sha, o.commit_sha, r.commit_sha), i.status
+	err := s.db.QueryRow(`SELECT COALESCE(i.config_sha, r.commit_sha), COALESCE(o.source_commit_sha, i.source_sha, o.commit_sha, r.commit_sha), i.status
 		FROM rollout_items i JOIN rollouts r ON r.id = i.rollout_id
 		LEFT JOIN operations o ON o.id = i.plan_op_id
 		WHERE r.repository_id = $1 AND i.application = $2 AND i.status IN ($3, $4, $5, $6)

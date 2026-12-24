@@ -50,16 +50,6 @@ func withoutState(files []string) []string {
 	return slices.DeleteFunc(slices.Clone(files), isStateFile)
 }
 
-// onlyStateChanged reports whether two commits of a clone differ only in
-// state files.
-func onlyStateChanged(dir, a, b string) bool {
-	if a == b {
-		return true
-	}
-	files, err := git.ChangedFiles(dir, a, b)
-	return err == nil && len(files) > 0 && len(withoutState(files)) == 0
-}
-
 // commitsLocalState reads spec.commitLocalState of the Project manifest.
 func commitsLocalState(files map[string]string) (bool, error) {
 	p, err := manifest.FindProject(files)

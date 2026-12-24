@@ -226,6 +226,7 @@ export function TeamPage() {
             Refresh
           </Button>
         }
+        actionsNote="Refresh covers the permissions of every project"
       />
 
       {error && <Alert className="mb-6">{error}</Alert>}

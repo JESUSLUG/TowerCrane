@@ -58,6 +58,7 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	webhookHandler := NewWebhookHandler(repoStore, userStore, integrationStore, operationHandler, rollouts, prChecker, gh, snapshots, projectStore)
 
 	rollouts.Resume()
+	webhookHandler.RecheckAll()
 
 	// Polling makes webhooks optional; with both, webhooks react instantly
 	// and polling catches anything a lost delivery missed.
@@ -187,12 +188,24 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 // refreshHandler checks a repository for new commits right away;
 // ?force=true ("Plan again") plans the current commit again even if it was
 // handled: like a merge, it applies apply: auto changes without a "yes", so
-// it needs approver on the whole project.
+// it needs approver on the whole project. ?application= only deploys that one.
 func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		repo, err := repoStore.GetRepositoryByID(c.Param("repo_id"))
 		if err != nil {
 			c.JSON(404, gin.H{"error": "repository not found"})
+			return
+		}
+		if app := c.Query("application"); app != "" {
+			if !canUse(c, auth.RoleMember, repo.ID, app, "Application not found") {
+				return
+			}
+			res, err := poller.hooks.RefreshApp(context.WithoutCancel(c.Request.Context()), repo, app)
+			if err != nil {
+				c.JSON(502, gin.H{"error": "failed to refresh " + app + ": " + err.Error()})
+				return
+			}
+			c.JSON(200, res)
 			return
 		}
 		access, force := accessFrom(c), c.Query("force") == "true"

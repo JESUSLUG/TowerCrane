@@ -150,7 +150,9 @@ func TestCommitLocalState(t *testing.T) {
 		t.Helper()
 		gitIn(t, clone, "fetch", "-q", "origin")
 		gitIn(t, clone, "reset", "-q", "--hard", "origin/main")
-		ws := &appWorkspace{Code: repo, CodePath: clone, CodeSHA: gitIn(t, clone, "rev-parse", "HEAD"), Files: project(extra)}
+		ws := &appWorkspace{App: &manifest.Application{Spec: manifest.Spec{Source: manifest.Source{Path: "ecr"}}},
+			Code: repo, CodePath: clone, CodeSHA: gitIn(t, clone, "rev-parse", "HEAD"), Files: project(extra)}
+		ws.ConfigSHA = ws.CodeSHA
 		if err := restoreStates(ws); err != nil {
 			t.Fatal(err)
 		}
@@ -209,8 +211,8 @@ func TestCommitLocalState(t *testing.T) {
 	before := ws.CodeSHA
 	ws = open(on)
 	inClone(state(1, "a"), "merged")
-	if !onlyStateChanged(clone, before, ws.CodeSHA) {
-		t.Fatal("TowerCrane's own commit must not count as a change")
+	if why := changedSincePlan(ws, clone, before, before); why != "" {
+		t.Fatalf("TowerCrane's own commit must not count as a change: %s", why)
 	}
 	if apply(ws, ""); f.commits != 1 {
 		t.Fatalf("no change, yet %d commits", f.commits)
@@ -266,7 +268,7 @@ func TestCommitLocalState(t *testing.T) {
 	before = ws.CodeSHA
 	put(t, filepath.Join(origin, "ecr/main.tf"), "# new code")
 	commit(state(10, "b"))
-	if ws = open(on); onlyStateChanged(clone, before, ws.CodeSHA) {
+	if ws = open(on); changedSincePlan(ws, clone, before, before) == "" {
 		t.Fatal("missed a code change")
 	}
 	if got := withoutState([]string{file, "ecr/main.tf", "a.tfstate.backup"}); len(got) != 1 || got[0] != "ecr/main.tf" {

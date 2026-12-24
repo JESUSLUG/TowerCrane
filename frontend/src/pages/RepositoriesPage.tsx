@@ -17,7 +17,6 @@ import { cn } from '../lib/utils'
 import { atLeast } from '../lib/roles'
 import { apiError } from '../api/admin'
 import { projectAPI, type Project } from '../api/projects'
-import { RefreshButton } from '../components/RefreshButton'
 import { useTabParam } from '../hooks/useTabParam'
 import { toast } from '../lib/toast'
 
@@ -207,7 +206,6 @@ export function RepositoriesPage() {
                     </Button>
                   ) : (
                     <>
-                      {repo.id && <RefreshButton repoId={repo.id} size="sm" />}
                       <ButtonLink href={repo.url} variant="ghost" size="sm" aria-label={`Open ${repo.full_name} on GitHub`}>
                         <ExternalLink className="h-4 w-4" />
                         GitHub

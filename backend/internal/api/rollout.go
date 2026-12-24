@@ -67,9 +67,9 @@ type codeHead struct{ Repo, SHA string }
 //
 // commits are the new commits that started it (see prcomment.go).
 func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manifest.Application,
-	reasons map[string]planReason, codeHeads map[string]codeHead, prunes map[string]pruneItem, commits []db.RolloutCommit) {
+	reasons map[string]planReason, codeHeads map[string]codeHead, prunes map[string]pruneItem, commits []db.RolloutCommit) bool {
 	if len(apps) == 0 {
-		return
+		return false
 	}
 	byName := map[string]*manifest.Application{}
 	for _, a := range apps {
@@ -95,9 +95,10 @@ func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manif
 	}
 	if err := e.store.Create(r); err != nil {
 		log.Printf("rollout: %s: failed to create rollout for %s: %v", repo.FullName, short(sha), err)
-		return
+		return false
 	}
-	e.Advance(r.ID)
+	go e.Advance(r.ID)
+	return true
 }
 
 // Resume goes on with the rollouts a restart left halfway: what was running

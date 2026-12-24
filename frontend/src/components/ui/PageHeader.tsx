@@ -9,6 +9,8 @@ interface PageHeaderProps {
   /** Badges or metadata shown next to / under the title. */
   meta?: ReactNode
   actions?: ReactNode
+  /** A short note under the actions, such as what Refresh covers. */
+  actionsNote?: ReactNode
   back?: { to: string; label: string }
   mono?: boolean
   /** Browser tab title when `title` isn't plain text. */
@@ -16,7 +18,7 @@ interface PageHeaderProps {
 }
 
 /** The top of every page: optional back link, title, description and actions. */
-export function PageHeader({ title, description, meta, actions, back, mono, docTitle }: PageHeaderProps) {
+export function PageHeader({ title, description, meta, actions, actionsNote, back, mono, docTitle }: PageHeaderProps) {
   useDocumentTitle(docTitle ?? (typeof title === 'string' ? title : undefined))
   return (
     <div className="mb-6">
@@ -37,7 +39,12 @@ export function PageHeader({ title, description, meta, actions, back, mono, docT
           {meta && <div className="flex flex-wrap items-center gap-2 text-sm">{meta}</div>}
           {description && <p className="max-w-3xl text-sm text-muted">{description}</p>}
         </div>
-        {actions && <div className="flex flex-shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+        {actions && (
+          <div className="flex-shrink-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 lg:justify-end">{actions}</div>
+            {actionsNote && <p className="text-xs text-muted lg:text-right">{actionsNote}</p>}
+          </div>
+        )}
       </div>
     </div>
   )
