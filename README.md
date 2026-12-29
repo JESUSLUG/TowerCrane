@@ -122,17 +122,27 @@ Details: [docs/RUNNER.md](./docs/RUNNER.md#engines-and-versions).
 
 ## Quick start (local)
 
-Requires Go 1.26+, Node.js 20+, Docker (for PostgreSQL and Floci) and the binaries of the engines you
-use on the `PATH` (`tofu`, `terragrunt`).
+Create the configuration and fill in the variables below:
 
 ```bash
-docker compose up -d postgres floci   # PostgreSQL + Floci (local AWS emulator on :4566)
-
-cd backend && cp .env.example .env    # fill in the variables below
-go run ./cmd                          # API on http://localhost:8080
-
-cd frontend && npm install && npm run dev   # UI on http://localhost:5173
+cp backend/.env.example backend/.env
 ```
+
+**With Docker Compose** (nothing else to install):
+
+```bash
+docker compose --env-file backend/.env up -d --build
+```
+
+**Or with Go and npm** (Go 1.26+, Node.js 20+, and the engines you use, `tofu` and `terragrunt`, on the `PATH`):
+
+```bash
+docker compose --env-file backend/.env up -d postgres floci   # PostgreSQL + Floci (local AWS emulator)
+(cd backend && go run ./cmd)                                  # API on http://localhost:8080
+(cd frontend && npm install && npm run dev)                   # UI, in another terminal
+```
+
+Either way, open http://localhost:5173. Both use the same ports: stop one before starting the other.
 
 | Variable | Value |
 |---|---|
@@ -143,10 +153,11 @@ cd frontend && npm install && npm run dev   # UI on http://localhost:5173
 | `GITHUB_APP_*` | [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md) |
 | `GITHUB_CLIENT_*` (optional) | [docs/GITHUB_OAUTH_SETUP.md](./docs/GITHUB_OAUTH_SETUP.md) |
 
-On the first run the backend logs a one-time token to create the first admin at `/setup`. Then:
+On the first run the backend logs a one-time token to create the first admin at `/setup` (with Docker Compose,
+`docker compose logs backend`). Then:
 
 1. **Integrations → Cloud providers**: add Floci as `floci-dev` (account `000000000000`, keys `test`/`test`,
-   region `us-east-1`, endpoint `http://localhost:4566`).
+   region `us-east-1`, endpoint `http://floci:4566` with Docker Compose, `http://localhost:4566` with Go).
 2. Add `project.yaml` (with `cloudAccounts: [floci-dev]`) and the manifests to your repository.
 3. **Repositories**: connect it through the GitHub App. The project appears in **Projects**.
 
