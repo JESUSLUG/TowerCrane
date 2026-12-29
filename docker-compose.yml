@@ -5,7 +5,9 @@ services:
     container_name: towercrane-db
     environment:
       POSTGRES_USER: towercrane
-      POSTGRES_PASSWORD: towercrane
+      # Set DB_PASSWORD in a .env file next to this one before the first start:
+      # Postgres only reads it to create the database (see docs/RUNNER.md).
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-towercrane}
       POSTGRES_DB: towercrane
     # Only reachable from this machine.
     ports:
@@ -51,7 +53,7 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: towercrane
-      DB_PASSWORD: towercrane
+      DB_PASSWORD: ${DB_PASSWORD:-towercrane}
       DB_NAME: towercrane
       # Required (the backend refuses to start without a random 32+ character one): export JWT_SECRET="$(openssl rand -base64 48)"
       JWT_SECRET: ${JWT_SECRET:-}

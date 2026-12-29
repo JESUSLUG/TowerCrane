@@ -137,6 +137,7 @@ cd frontend && npm install && npm run dev   # UI on http://localhost:5173
 | Variable | Value |
 |---|---|
 | `JWT_SECRET` | `openssl rand -base64 48` |
+| `DB_PASSWORD` | `towercrane` by default: [change it](./docs/RUNNER.md#database-password) for anything but trying it out |
 | `TOWERCRANE_ENCRYPTION_KEY` | `openssl rand -base64 32` |
 | `TOWERCRANE_ADMINS` | your GitHub login or email, or a team (`@org/team-slug`) |
 | `GITHUB_APP_*` | [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md) |

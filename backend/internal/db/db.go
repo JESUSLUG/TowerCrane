@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 
 	_ "github.com/lib/pq"
 )
@@ -15,7 +16,7 @@ func Connect() (*sql.DB, error) {
 		os.Getenv("DB_HOST"),
 		os.Getenv("DB_PORT"),
 		os.Getenv("DB_USER"),
-		os.Getenv("DB_PASSWORD"),
+		quoteConn(os.Getenv("DB_PASSWORD")),
 		os.Getenv("DB_NAME"),
 		sslMode(),
 	)
@@ -30,6 +31,12 @@ func Connect() (*sql.DB, error) {
 	}
 
 	return db, nil
+}
+
+// quoteConn quotes a connection string value: a password may have spaces,
+// quotes or backslashes.
+func quoteConn(v string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
 }
 
 // sslMode is DB_SSLMODE (disable, require, verify-ca, verify-full); disable

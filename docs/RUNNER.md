@@ -24,7 +24,7 @@ But the code can read and change whatever the server's user can:
 
 - the workspaces of other repositories, their local states and the saved plans;
 - a local `backend/.env`, and a key file given in `GITHUB_APP_PRIVATE_KEY_PATH`;
-- what the server's network reaches: the database (in `docker-compose.yml`, with a known password), other
+- what the server's network reaches: the database (it needs its password: [change the default one](#database-password)), other
   services and, on a cloud VM, the instance metadata.
 
 In a container it is kept from the rest of the machine, not from TowerCrane. In `docker-compose.yml` the backend
@@ -33,6 +33,23 @@ Docker, and the backend reaches Floci: that compose file is for development.
 
 Workers that isolate each operation are planned as an option
 ([#31](https://github.com/JESUSLUG/TowerCrane/issues/31)). Running without them will still be supported.
+
+## Database password
+
+`docker-compose.yml` creates the database with the password `towercrane`, which anyone can guess. Before the first
+start, set another one in a `.env` file next to it:
+
+```bash
+echo "DB_PASSWORD=$(openssl rand -hex 24)" >> .env
+```
+
+If the backend runs outside compose, use the same `DB_PASSWORD` in `backend/.env`. Postgres only reads the
+variable when it creates the database. To change the password of an existing one, set it there too, then add the
+new one to `.env` and recreate the containers with `docker compose up -d`:
+
+```bash
+docker compose exec postgres psql -U towercrane -c '\password towercrane'
+```
 
 ## Settings
 
