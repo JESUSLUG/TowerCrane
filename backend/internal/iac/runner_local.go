@@ -11,8 +11,8 @@ import (
 )
 
 // LocalRunner runs the engines as subprocesses of the TowerCrane server,
-// directly in the repository clone. Use it for development; in production
-// prefer the docker runner, which isolates each operation.
+// directly in the repository clone. The code they run can read what the
+// server's OS user can (see docs/RUNNER.md).
 type LocalRunner struct {
 	// BaseEnv is the environment every command starts from (the server's
 	// minus its secrets); nil starts from an empty environment.

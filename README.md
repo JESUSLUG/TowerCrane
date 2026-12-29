@@ -89,9 +89,6 @@ To block the memory instead of asking, see [the full example](./docs/MANIFESTS.m
   to git for you.
 - **Rollouts**: only what a commit affects is planned; confirming applies exactly the saved plan.
 - **Jobs**: ephemeral Applications brought up and destroyed on a schedule.
-- **Isolated runs**: with `TOWERCRANE_RUNNER=docker`, every plan, apply and destroy runs in its own
-  throwaway container (non-root, no capabilities, read-only root, resource limits, own network), removed when
-  it ends. See [docs/RUNNER.md](./docs/RUNNER.md).
 - **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`). A project
   sets its engine in `project.yaml` (`spec.engine`), and an Application can set its own (`spec.source.engine`).
   A `terragrunt.hcl` in the path runs it through Terragrunt. See [Engines](#engines).
@@ -125,7 +122,7 @@ Details: [docs/RUNNER.md](./docs/RUNNER.md#engines-and-versions).
 
 ## Quick start (local)
 
-Requires Go 1.26+, Node.js 20+, Docker, and, for the default `local` runner, the binaries of the engines you
+Requires Go 1.26+, Node.js 20+, Docker (for PostgreSQL and Floci) and the binaries of the engines you
 use on the `PATH` (`tofu`, `terragrunt`).
 
 ```bash
@@ -140,6 +137,7 @@ cd frontend && npm install && npm run dev   # UI on http://localhost:5173
 | Variable | Value |
 |---|---|
 | `JWT_SECRET` | `openssl rand -base64 48` |
+| `DB_PASSWORD` | `towercrane` by default: [change it](./docs/RUNNER.md#database-password) for anything but trying it out |
 | `TOWERCRANE_ENCRYPTION_KEY` | `openssl rand -base64 32` |
 | `TOWERCRANE_ADMINS` | your GitHub login or email, or a team (`@org/team-slug`) |
 | `GITHUB_APP_*` | [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md) |
@@ -156,9 +154,10 @@ Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md)
 
 ## Known limitations
 
-- **Docker proxy.** With the docker runner, the backend reaches Docker through a proxy that filters API
-  endpoints, not container options. A compromised backend could ask for a privileged container that
-  mounts the host. See [docs/RUNNER.md](./docs/RUNNER.md#known-limitations) for the mitigations.
+- **Plans and applies aren't isolated.** They run as the server's user, on a machine or in the backend's
+  container, so the code can read other workspaces. Only connect repositories whose merges you trust. Workers
+  that isolate them are planned as an option ([#31](https://github.com/JESUSLUG/TowerCrane/issues/31)); running
+  without them will still be supported. See [docs/RUNNER.md](./docs/RUNNER.md#no-isolation).
 - **Polling, not webhooks.** TowerCrane checks GitHub every 3 minutes (`TOWERCRANE_POLL_INTERVAL`) instead
   of receiving webhooks, so it needs no public URL. The cost is up to one interval of delay after a merge
   (**Refresh** skips it). The webhook endpoint exists but is paused and untested.
@@ -166,7 +165,7 @@ Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md)
 ## Documentation
 
 - [Manifests reference](./docs/MANIFESTS.md)
-- [Runners (docker sandboxes)](./docs/RUNNER.md)
+- [Where plans and applies run](./docs/RUNNER.md)
 - [Architecture](./docs/ARCHITECTURE.md)
 - [Screenshots](./docs/SCREENSHOTS.md)
 - [Documentation index](./docs/INDEX.md)

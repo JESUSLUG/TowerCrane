@@ -639,7 +639,7 @@ the log says so, and only a change of backend counts as a move.
 accepts the new location.
 
 **Local state** works for trying things out: it is a file on the TowerCrane server, not shared or backed up, and the log
-warns about it. Its name must end in `.tfstate`. With the docker runner it must also be inside the repository. A
+warns about it. Its name must end in `.tfstate`. A
 Terragrunt unit must give the full path, because it runs from a cache folder:
 
 ```hcl
@@ -763,9 +763,6 @@ Application; the most specific wins:
   are refused until it is fixed.
 - A commit that changes the engine in `project.yaml` plans the Applications that take it from there. Other changes in
   that file (such as `access`) plan nothing.
-
-They run in a sandbox container per operation or,
-with the `local` runner, from the server's `PATH`.
 
 The engine must be one this TowerCrane offers (`TOWERCRANE_ENGINES`, by default OpenTofu and Terragrunt); see
 [RUNNER.md](./RUNNER.md#engines-and-versions).

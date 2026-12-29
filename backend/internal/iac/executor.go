@@ -129,15 +129,11 @@ func (e *Executor) open() (Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if e.config.Log != nil && e.config.Runner.Name() != "local" {
-		fmt.Fprintf(e.config.Log, "Running in an isolated %s sandbox\n", e.config.Runner.Name())
-	}
 	e.session = s
 	return s, nil
 }
 
-// Close ends the session (a sandbox container is removed with everything
-// in it). Safe to call more than once, or without a session.
+// Close ends the session. Safe to call more than once, or without a session.
 func (e *Executor) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -200,8 +196,8 @@ func (e *Executor) init(s Session) (string, error) {
 
 // stateFiles are what an apply or destroy may leave in the working
 // directory that must outlive the operation: local state and the providers
-// lock file. The server's clone keeps them (git clean skips them); a sandbox
-// sends them back (Session.SyncBack). Remote state needs none of this.
+// lock file. The server's clone keeps them (git clean skips them); a runner
+// that works on a copy sends them back (Session.SyncBack). Remote state needs none of this.
 var stateFiles = []string{"terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", ".terraform.lock.hcl"}
 
 // syncState brings the working directory's state back to the server after

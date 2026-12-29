@@ -8,7 +8,7 @@ import (
 )
 
 // EnginesEnv lists the engines this TowerCrane offers, comma-separated. The
-// runner image is built with the same list (see runner.Dockerfile).
+// backend's image is built with the same list (see Dockerfile).
 const EnginesEnv = "TOWERCRANE_ENGINES"
 
 // DefaultEngines is the list when EnginesEnv is not set.
@@ -27,7 +27,7 @@ type engine struct {
 }
 
 // engines are the known ones. A new engine starts here and in
-// runner.Dockerfile.
+// Dockerfile.
 var engines = []engine{
 	{name: "opentofu", label: "OpenTofu", binary: "tofu"},
 	{name: "terraform", label: "Terraform", binary: "terraform", unlisted: true},
@@ -38,6 +38,17 @@ var engines = []engine{
 type Engines []string
 
 func (e Engines) String() string { return strings.Join(e, ",") }
+
+// Binaries are the ones these engines need.
+func (e Engines) Binaries() []string {
+	var out []string
+	for _, known := range engines {
+		if slices.Contains(e, known.name) {
+			out = append(out, known.binary)
+		}
+	}
+	return out
+}
 
 // EnginesFromEnv reads EnginesEnv.
 func EnginesFromEnv() (Engines, error) {
