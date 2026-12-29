@@ -73,10 +73,6 @@ const (
 	APIVersion = "towercrane.io/v1alpha1"
 	Kind       = "Application"
 	KindGroup  = "Group"
-	// KindDiagram is how a group is drawn in TowerCrane: sections, colors
-	// and visual links. Purely visual: it is not policy (changing it needs
-	// no approval) and it never changes the apply order.
-	KindDiagram = "Diagram"
 	// KindJob applies an Application at scheduled times (or on demand) and
 	// destroys it later: the lifecycle of something ephemeral, through the
 	// same plan/apply/destroy as everything else.
@@ -603,135 +599,6 @@ func isTowerCraneYAML(content []byte) bool {
 	return head.APIVersion == APIVersion
 }
 
-// DiagramsEnabled switches kind: Diagram on. It is off for now: the
-// feature is too early to be useful. Diagram manifests are still recognized
-// and simply ignored (no error, no warning), so repositories that have them
-// keep working; set it to true to bring diagrams back.
-var DiagramsEnabled = false
-
-// Diagram describes how TowerCrane draws a group's Applications.
-//
-//	apiVersion: towercrane.io/v1alpha1
-//	kind: Diagram
-//	metadata:
-//	  name: sandbox
-//	spec:
-//	  group: sandbox            # whose Applications it draws ("" = without group)
-//	  sections:
-//	    - name: Network
-//	      color: blue
-//	      apps: [vpc, ecr]
-//	  nodes:
-//	    vpc: {color: green}
-//	    ecr: {color: red, label: Registry}
-//	  links:                    # visual only; dependsOn is drawn anyway
-//	    - {from: secrets, to: servicio-1, label: reads the secret}
-type Diagram struct {
-	APIVersion string      `yaml:"apiVersion" json:"apiVersion"`
-	Kind       string      `yaml:"kind" json:"kind"`
-	Metadata   Metadata    `yaml:"metadata" json:"metadata"`
-	Spec       DiagramSpec `yaml:"spec" json:"spec"`
-
-	File string `yaml:"-" json:"file"`
-	Hash string `yaml:"-" json:"hash"`
-}
-
-type DiagramSpec struct {
-	Group    string                 `yaml:"group" json:"group"`
-	Sections []DiagramSection       `yaml:"sections" json:"sections"`
-	Nodes    map[string]DiagramNode `yaml:"nodes" json:"nodes"`
-	Links    []DiagramLink          `yaml:"links" json:"links"`
-}
-
-type DiagramSection struct {
-	Name  string   `yaml:"name" json:"name"`
-	Color string   `yaml:"color" json:"color,omitempty"`
-	Apps  []string `yaml:"apps" json:"apps"`
-}
-
-type DiagramNode struct {
-	Color string `yaml:"color" json:"color,omitempty"`
-	Label string `yaml:"label" json:"label,omitempty"`
-}
-
-type DiagramLink struct {
-	From  string `yaml:"from" json:"from"`
-	To    string `yaml:"to" json:"to"`
-	Label string `yaml:"label" json:"label,omitempty"`
-}
-
-// DiagramColors are the colors a Diagram may use.
-var DiagramColors = []string{"red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "gray"}
-
-// ParseDiagram reads and validates one Diagram manifest.
-func ParseDiagram(file string, content []byte) (*Diagram, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(content))
-	dec.KnownFields(true)
-	var d Diagram
-	if err := dec.Decode(&d); err != nil {
-		return nil, fmt.Errorf("%s: invalid YAML: %w", file, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err == nil {
-		return nil, fmt.Errorf("%s: only one manifest per file is supported", file)
-	}
-	d.File = file
-	sum := sha256.Sum256(content)
-	d.Hash = "sha256:" + hex.EncodeToString(sum[:])
-	fail := func(format string, args ...any) (*Diagram, error) {
-		return nil, fmt.Errorf("%s: "+format, append([]any{file}, args...)...)
-	}
-	switch {
-	case d.APIVersion != APIVersion:
-		return fail("apiVersion must be %q", APIVersion)
-	case d.Kind != KindDiagram:
-		return fail("kind must be %q", KindDiagram)
-	case !nameRe.MatchString(d.Metadata.Name):
-		return fail("metadata.name must be lowercase letters, digits and dashes (max 63)")
-	case d.Spec.Group != "" && !nameRe.MatchString(d.Spec.Group):
-		return fail("spec.group: invalid group name %q", d.Spec.Group)
-	}
-	color := func(where, c string) error {
-		if c != "" && !contains(DiagramColors, c) {
-			return fmt.Errorf("%s: %s: unknown color %q (use one of %s)", file, where, c, strings.Join(DiagramColors, ", "))
-		}
-		return nil
-	}
-	inSection := map[string]string{}
-	for i, sec := range d.Spec.Sections {
-		where := fmt.Sprintf("spec.sections[%d]", i)
-		if strings.TrimSpace(sec.Name) == "" {
-			return fail("%s.name is required", where)
-		}
-		if err := color(where+".color", sec.Color); err != nil {
-			return nil, err
-		}
-		for _, a := range sec.Apps {
-			if !nameRe.MatchString(a) {
-				return fail("%s.apps: invalid Application name %q", where, a)
-			}
-			if other, dup := inSection[a]; dup {
-				return fail("%s.apps: %q is already in section %q", where, a, other)
-			}
-			inSection[a] = sec.Name
-		}
-	}
-	for name, n := range d.Spec.Nodes {
-		if !nameRe.MatchString(name) {
-			return fail("spec.nodes: invalid Application name %q", name)
-		}
-		if err := color("spec.nodes."+name+".color", n.Color); err != nil {
-			return nil, err
-		}
-	}
-	for i, l := range d.Spec.Links {
-		if !nameRe.MatchString(l.From) || !nameRe.MatchString(l.To) {
-			return fail("spec.links[%d]: from and to must be Application names", i)
-		}
-	}
-	return &d, nil
-}
-
 // kindOf reads only the kind of a manifest.
 func kindOf(content []byte) string {
 	var head struct {
@@ -1013,12 +880,8 @@ type LoadResult struct {
 	AccessErr error
 	Apps      []*Application
 	Groups    []*Group
-	Diagrams  []*Diagram
 	Jobs      []*Job
 	Errors    []error
-	// Warnings don't invalidate anything (e.g. a Diagram naming an
-	// Application that isn't in its group).
-	Warnings []error
 }
 
 // ByName finds an Application instance ("app" or "app@group").
@@ -1079,7 +942,6 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 	var apps []*Application
 	seen := map[string]string{}
 	seenGroups := map[string]string{}
-	seenDiagrams := map[string]string{}
 	seenJobs := map[string]string{}
 	project := projectEngine(files, paths)
 	if project.err != nil {
@@ -1101,23 +963,6 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 			}
 			seenJobs[j.Metadata.Name] = p
 			res.Jobs = append(res.Jobs, j)
-			continue
-		}
-		if kindOf([]byte(files[p])) == KindDiagram {
-			if !DiagramsEnabled {
-				continue // switched off: ignored, see DiagramsEnabled
-			}
-			d, err := ParseDiagram(p, []byte(files[p]))
-			if err != nil {
-				res.Errors = append(res.Errors, err)
-				continue
-			}
-			if other, dup := seenDiagrams[d.Spec.Group]; dup {
-				res.Errors = append(res.Errors, fmt.Errorf("%s: group %q already has a Diagram in %s", p, d.Spec.Group, other))
-				continue
-			}
-			seenDiagrams[d.Spec.Group] = p
-			res.Diagrams = append(res.Diagrams, d)
 			continue
 		}
 		if kindOf([]byte(files[p])) == KindGroup {
@@ -1182,7 +1027,6 @@ func LoadIn(files map[string]string, layout Layout) LoadResult {
 	}
 	res.checkDependencies()
 	res.addPromotion()
-	res.checkDiagrams()
 	res.checkJobs()
 	return res
 }
@@ -1253,75 +1097,6 @@ func (r LoadResult) JobByName(name string) *Job {
 	for _, j := range r.Jobs {
 		if j.Metadata.Name == name {
 			return j
-		}
-	}
-	return nil
-}
-
-// checkDiagrams warns about Diagram references to unknown groups or to
-// Applications that aren't in the group. The Diagram is kept (it is only
-// visual); the UI ignores what doesn't exist.
-func (r *LoadResult) checkDiagrams() {
-	for _, d := range r.Diagrams {
-		if d.Spec.Group != "" && r.Group(d.Spec.Group) == nil {
-			r.Warnings = append(r.Warnings, fmt.Errorf("%s: spec.group %q: no valid Group with that name", d.File, d.Spec.Group))
-			continue
-		}
-		member := map[string]bool{}
-		for _, a := range r.Apps {
-			if a.Group == d.Spec.Group {
-				member[a.App] = true
-			}
-		}
-		var unknown []string
-		check := func(name string) {
-			if !member[name] && !contains(unknown, name) {
-				unknown = append(unknown, name)
-			}
-		}
-		for _, s := range d.Spec.Sections {
-			for _, a := range s.Apps {
-				check(a)
-			}
-		}
-		for name := range d.Spec.Nodes {
-			check(name)
-		}
-		for _, l := range d.Spec.Links {
-			check(l.From)
-			check(l.To)
-		}
-		if len(unknown) > 0 {
-			sort.Strings(unknown)
-			r.Warnings = append(r.Warnings, fmt.Errorf("%s: not Applications of group %q (ignored in the diagram): %s",
-				d.File, d.Spec.Group, strings.Join(unknown, ", ")))
-		}
-	}
-}
-
-// Summary is a short description of a Diagram for approval requests.
-func (d *Diagram) Summary() []string {
-	return []string{
-		"diagram of " + firstNonEmpty(d.Spec.Group, "Applications without group"),
-		fmt.Sprintf("sections=%d", len(d.Spec.Sections)),
-		fmt.Sprintf("styled nodes=%d", len(d.Spec.Nodes)),
-		fmt.Sprintf("links=%d", len(d.Spec.Links)),
-	}
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
-}
-
-// DiagramFor returns the Diagram of a group ("" = Applications without
-// group), or nil.
-func (r LoadResult) DiagramFor(group string) *Diagram {
-	for _, d := range r.Diagrams {
-		if d.Spec.Group == group {
-			return d
 		}
 	}
 	return nil

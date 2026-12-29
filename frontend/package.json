@@ -14,8 +14,6 @@
     "screenshots": "SCREENSHOTS=1 playwright test screenshots --reporter=line"
   },
   "dependencies": {
-    "@dagrejs/dagre": "^1.1.4",
-    "@xyflow/react": "^12.3.6",
     "axios": "^1.5.0",
     "lucide-react": "^1.72.0",
     "react": "^18.2.0",

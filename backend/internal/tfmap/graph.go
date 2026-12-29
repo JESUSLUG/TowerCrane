@@ -382,50 +382,6 @@ func computeRootDirs(repo *parsedRepo) []string {
 	return roots
 }
 
-// FilterByRoot keeps only nodes reachable (ignoring edge direction) from the
-// given root directory, plus the edges between them. Used when the frontend
-// asks to see a single environment instead of the whole repository.
-func (g *Graph) FilterByRoot(root string) *Graph {
-	if root == "" {
-		return g
-	}
-
-	keep := map[string]bool{}
-	for _, n := range g.Nodes {
-		if n.Dir == root {
-			keep[n.ID] = true
-		}
-	}
-
-	// Expand to connected nodes until no more are added.
-	for changed := true; changed; {
-		changed = false
-		for _, e := range g.Edges {
-			if keep[e.From] && !keep[e.To] {
-				keep[e.To] = true
-				changed = true
-			}
-			if keep[e.To] && !keep[e.From] {
-				keep[e.From] = true
-				changed = true
-			}
-		}
-	}
-
-	filtered := &Graph{RootDirs: g.RootDirs}
-	for _, n := range g.Nodes {
-		if keep[n.ID] {
-			filtered.Nodes = append(filtered.Nodes, n)
-		}
-	}
-	for _, e := range g.Edges {
-		if keep[e.From] && keep[e.To] {
-			filtered.Edges = append(filtered.Edges, e)
-		}
-	}
-	return filtered
-}
-
 // SourceLines returns lines [start, end] (1-based, inclusive) of content.
 func SourceLines(content string, start, end int) string {
 	lines := strings.Split(content, "\n")

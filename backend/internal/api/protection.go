@@ -180,8 +180,8 @@ func checkProtection(ctx context.Context, gh *github.Client, owner, name, branch
 
 // policyPaths are sample paths of every kind of TowerCrane manifest where a
 // layout keeps them: CODEOWNERS must cover all of them (a rule like
-// "/.towercrane/*.yaml" misses the subfolders, where Groups, Diagrams and
-// Jobs live).
+// "/.towercrane/*.yaml" misses the subfolders, where Groups and Jobs
+// live).
 func policyPaths(layout manifest.Layout) []string {
 	prefix := ""
 	if !layout.Root() {
@@ -191,7 +191,6 @@ func policyPaths(layout manifest.Layout) []string {
 		prefix + "app.yaml",
 		prefix + "sandbox/app.yaml",
 		prefix + "groups/group.yaml",
-		prefix + "diagrams/diagram.yaml",
 		prefix + "jobs/job.yaml",
 	}
 }

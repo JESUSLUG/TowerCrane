@@ -105,23 +105,6 @@ export interface MapGroup {
   manifest: string
 }
 
-export type DiagramColor = 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'purple' | 'pink' | 'gray'
-
-/** A Diagram manifest (kind: Diagram): how a group is drawn. Visual only. */
-export interface DiagramSpec {
-  group: string
-  sections: { name: string; color?: DiagramColor; apps: string[] }[] | null
-  nodes: Record<string, { color?: DiagramColor; label?: string }> | null
-  links: { from: string; to: string; label?: string }[] | null
-}
-
-/** The Diagram merged on the branch (merging is the approval). */
-export interface DiagramView {
-  group: string
-  file: string
-  spec: DiagramSpec | null
-}
-
 export interface ResourceMap {
   /** Commit the view was built from (default branch: what TowerCrane last read). */
   commit_sha?: string
@@ -129,7 +112,6 @@ export interface ResourceMap {
   config_repo?: string
   /** When TowerCrane read it from GitHub (every poll interval or on Refresh). */
   read_at?: string
-  diagrams: DiagramView[] | null
   manifest_warnings: string[] | null
   applications: MapApplication[] | null
   groups: MapGroup[] | null
