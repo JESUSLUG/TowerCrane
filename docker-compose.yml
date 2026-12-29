@@ -1,11 +1,12 @@
-
+# Its variables come from backend/.env (copy backend/.env.example):
+#   docker compose --env-file backend/.env up -d --build
 services:
   postgres:
     image: postgres:16-alpine
     container_name: towercrane-db
     environment:
       POSTGRES_USER: towercrane
-      # Set DB_PASSWORD in a .env file next to this one before the first start:
+      # Set DB_PASSWORD in backend/.env before the first start:
       # Postgres only reads it to create the database (see docs/RUNNER.md).
       POSTGRES_PASSWORD: ${DB_PASSWORD:-towercrane}
       POSTGRES_DB: towercrane
@@ -45,7 +46,7 @@ services:
       dockerfile: Dockerfile
       args:
         # Which engines this TowerCrane offers: opentofu, terragrunt.
-        # Set it in a .env file next to this one, then rebuild.
+        # Set TOWERCRANE_ENGINES in backend/.env, then rebuild.
         ENGINES: ${TOWERCRANE_ENGINES:-opentofu,terragrunt}
     container_name: towercrane-backend
     environment:
@@ -58,15 +59,19 @@ services:
       # Required (the backend refuses to start without a random 32+ character one): export JWT_SECRET="$(openssl rand -base64 48)"
       JWT_SECRET: ${JWT_SECRET:-}
       TOWERCRANE_ENCRYPTION_KEY: ${TOWERCRANE_ENCRYPTION_KEY:-}
-      FRONTEND_URL: http://localhost:3000
+      # Where people open the UI (its port is FRONTEND_PORT, below).
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       WORKSPACE_DIR: /workspaces
-      # First admin and GitHub App (see backend/.env.example), from a .env file
-      # next to this one.
+      # First admin and GitHub App (see backend/.env.example).
       TOWERCRANE_ADMINS: ${TOWERCRANE_ADMINS:-}
       TOWERCRANE_SETUP_TOKEN: ${TOWERCRANE_SETUP_TOKEN:-}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      # Sign in with GitHub, optional (see docs/GITHUB_OAUTH_SETUP.md).
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_REDIRECT_URI: ${GITHUB_REDIRECT_URI:-http://localhost:8080/api/v1/auth/callback}
       # Comment on merged pull requests (see docs/GITHUB_APP_SETUP.md).
       TOWERCRANE_PR_COMMENTS: ${TOWERCRANE_PR_COMMENTS:-false}
     ports:
@@ -91,7 +96,7 @@ services:
       dockerfile: Dockerfile
     container_name: towercrane-frontend
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:3000"
     depends_on:
       - backend
     restart: unless-stopped
