@@ -83,6 +83,31 @@ into a clear message.
   installed. If it is enabled but not installed, the server also warns at startup.
 - Before removing an engine, make sure no Application still uses it: it couldn't be planned or destroyed.
 
+## The engine's own variables
+
+This section collects variables that don't belong to TowerCrane: they are from the engines TowerCrane is tested with.
+The ones set for the server reach the engine, except credentials and `TF_VAR_*`.
+
+If `init` fails with `could not query provider registry` on a slow network, these
+[OpenTofu variables](https://opentofu.org/docs/cli/config/environment-variables/) help:
+
+| OpenTofu variable | OpenTofu's default | |
+|---|---|---|
+| `TF_REGISTRY_CLIENT_TIMEOUT` | `10` | Seconds it waits for each request to the registry |
+| `TF_REGISTRY_DISCOVERY_RETRY` | `1` | Times it tries again when such a request fails |
+
+- **On a machine**, set them in `backend/.env`.
+- **With docker compose**, set them in a `docker-compose.override.yml` next to `docker-compose.yml`, which compose
+  reads on its own:
+
+```yaml
+services:
+  backend:
+    environment:
+      TF_REGISTRY_CLIENT_TIMEOUT: 60
+      TF_REGISTRY_DISCOVERY_RETRY: 3
+```
+
 ## Cloud endpoints
 
 A cloud account with an endpoint (Floci) must use an address the server reaches: `http://localhost:4566` on a
