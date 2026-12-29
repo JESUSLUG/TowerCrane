@@ -45,8 +45,8 @@ React single-page app. Plans and applies run as child processes of the server ([
    change: apply, wait for a "yes", or reject. (`policy.go`)
 7. **Apply.** Confirming applies exactly the saved plan. Output is streamed into the operation log while it
    runs. (`operations.go`, `livelog.go`)
-8. **Comment** (optional). The pull request of the merge is told when a plan waits for a "yes" and when the
-   rollout ends. (`prcomment.go`)
+8. **Comment** (optional). The pull request of the merge is told when an Application it affects waits for a
+   "yes", fails or is blocked, and when all of them ended. (`prcomment.go`)
 
 Open pages ask for the project's rollouts every few seconds and reload what they show when one changes
 (`frontend/src/hooks/useRollouts.ts`).

@@ -92,8 +92,8 @@ To block the memory instead of asking, see [the full example](./docs/MANIFESTS.m
 - **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`). A project
   sets its engine in `project.yaml` (`spec.engine`), and an Application can set its own (`spec.source.engine`).
   A `terragrunt.hcl` in the path runs it through Terragrunt. See [Engines](#engines).
-- **Pull request comments** (optional): a merged pull request says when its plan waits for approval and when it
-  finished, with links. See [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md#comments-on-merged-pull-requests).
+- **Pull request comments** (optional): a merged pull request says when something it changed waits for approval,
+  fails or is blocked, and when it finished, with links. See [docs/GITHUB_APP_SETUP.md](./docs/GITHUB_APP_SETUP.md#comments-on-merged-pull-requests).
 - **Access**: email/password or GitHub sign-in; roles (read-only, member, approver, admin) on projects, groups or
   Applications: GitHub teams get them in `project.yaml`, invited people on the Team page ([Roles](./docs/MANIFESTS.md#roles)); credentials encrypted
   at rest. Admin-only emergency mode is recorded as EMERGENCY, and admins can lock an Application or a group.

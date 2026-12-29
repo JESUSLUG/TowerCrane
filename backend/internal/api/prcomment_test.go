@@ -7,12 +7,15 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,25 +28,89 @@ import (
 )
 
 func TestPRComment(t *testing.T) {
+	c := db.RolloutCommit{SHA: "abc", Applications: []string{"vpc@test", "web@test", "same@test"}}
 	r := &db.Rollout{RepositoryID: "proj", Items: []*db.RolloutItem{
 		{Application: "vpc@test", Status: db.ItemApplied, PlanOpID: "p1", ApplyOpID: "a1"},
 		{Application: "web@test", Status: db.ItemAwaitingYes, PlanOpID: "p2", Message: "secret reason"},
-		{Application: "other@test", Status: db.ItemUnchanged},
+		{Application: "same@test", Status: db.ItemUnchanged},
+		{Application: "broken@test", Status: db.ItemFailed, PlanOpID: "p3"}, // before this merge
 	}}
-	got := prComment("platform", "abc", r, "https://tc.example/")
-	for _, want := range []string{"waits for approval", "| `vpc@test` | ✅ Applied | [Plan](https://tc.example/projects/proj/operations/p1) · [Apply](https://tc.example/projects/proj/operations/a1) |",
+	got := prComment("platform", c, r, "https://tc.example/")
+	for _, want := range []string{"commit abc", "waits for approval", "| `vpc@test` | ✅ Applied | [Plan](https://tc.example/projects/proj/operations/p1) · [Apply](https://tc.example/projects/proj/operations/a1) |",
 		"| `web@test` | ⏳ Waiting for approval | [Plan](https://tc.example/projects/proj/operations/p2) |"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "other@test") || strings.Contains(got, "secret reason") {
-		t.Errorf("must leave out unaffected Applications and reasons:\n%s", got)
+	if strings.Contains(got, "same@test") || strings.Contains(got, "broken@test") || strings.Contains(got, "secret reason") || strings.Contains(got, "destroy") {
+		t.Errorf("must leave out what the merge doesn't affect, and reasons:\n%s", got)
+	}
+
+	r.Items[1].Prune = true
+	if got := prComment("platform", c, r, ""); !strings.Contains(got, "A plan that **destroys** resources waits") || !strings.Contains(got, "| `web@test` | ⚠️ Waiting for approval to **destroy** it |") {
+		t.Errorf("must say that it is a destroy:\n%s", got)
 	}
 
 	r.Items = []*db.RolloutItem{{Application: "vpc@test", Status: db.ItemRejected, PlanOpID: "p1"}}
-	if got := prComment("platform", "abc", r, ""); !strings.Contains(got, "not everything was applied") || strings.Contains(got, "](") {
+	if got := prComment("platform", c, r, ""); !strings.Contains(got, "Not everything this merge affects was applied") || strings.Contains(got, "](") {
 		t.Errorf("rejected, without FRONTEND_URL:\n%s", got)
+	}
+
+	r.Items = []*db.RolloutItem{{Application: "vpc@test", Status: db.ItemApplied}, {Application: "web@test", Status: db.ItemNoChanges}, {Application: "broken@test", Status: db.ItemFailed}}
+	if got := prComment("platform", c, r, ""); !strings.Contains(got, "✅ Finished: everything this merge affects") || !strings.Contains(got, "| `web@test` | ✅ No changes |") {
+		t.Errorf("everything it affects ended well:\n%s", got)
+	}
+}
+
+// A pull request is told once its Applications can't move, whatever the rest
+// of the rollout does.
+func TestNewsFor(t *testing.T) {
+	c := db.RolloutCommit{Applications: []string{"vpc", "web", "app"}}
+	for name, x := range map[string]struct {
+		vpc, web, app string
+		paused        bool
+		status, want  string
+	}{
+		"planning":                          {db.ItemPlanning, db.ItemWaiting, db.ItemWaiting, false, "running", ""},
+		"waits, and so do its dependents":   {db.ItemAwaitingYes, db.ItemWaiting, db.ItemWaiting, false, "running", "vpc"},
+		"applied, the next one starts":      {db.ItemApplied, db.ItemWaiting, db.ItemWaiting, false, "running", ""},
+		"applied, the next one is paused":   {db.ItemApplied, db.ItemWaiting, db.ItemWaiting, true, "running", ""},
+		"failed, the next one is skipped":   {db.ItemFailed, db.ItemWaiting, db.ItemWaiting, false, "running", ""},
+		"failed, all skipped":               {db.ItemFailed, db.ItemSkipped, db.ItemSkipped, false, "running", "vpc web app"},
+		"applied, the next one waits":       {db.ItemApplied, db.ItemAwaitingYes, db.ItemWaiting, false, "running", "web"},
+		"applying":                          {db.ItemApplied, db.ItemApplying, db.ItemWaiting, false, "running", ""},
+		"all ended":                         {db.ItemApplied, db.ItemNoChanges, db.ItemUnchanged, false, "running", "vpc web"},
+		"superseded after it ended":         {db.ItemApplied, db.ItemNoChanges, db.ItemUnchanged, false, "superseded", "vpc web"},
+		"superseded, the newer one goes on": {db.ItemApplied, db.ItemFailed, db.ItemSkipped, false, "superseded", ""},
+	} {
+		r := &db.Rollout{Status: x.status, Items: []*db.RolloutItem{
+			{Application: "slow", Status: db.ItemPlanning}, // nothing to do with the merge
+			{Application: "vpc", Status: x.vpc},
+			{Application: "web", Status: x.web, DependsOn: []string{"vpc"}, Paused: x.paused},
+			{Application: "app", Status: x.app, DependsOn: []string{"web"}}}}
+		var got []string
+		for _, it := range newsFor(r, c, nil) {
+			got = append(got, it.Application)
+		}
+		if strings.Join(got, " ") != x.want {
+			t.Errorf("%s: %q, want %q", name, got, x.want)
+		}
+	}
+}
+
+func TestWithOlderCommits(t *testing.T) {
+	c := func(sha string, apps ...string) db.RolloutCommit {
+		return db.RolloutCommit{RepositoryID: "r", SHA: sha, Applications: apps}
+	}
+	for name, x := range map[string]struct{ commits, older, want []db.RolloutCommit }{
+		"the newer one takes its Applications": {[]db.RolloutCommit{c("b", "web")}, []db.RolloutCommit{c("a", "vpc", "web")}, []db.RolloutCommit{c("b", "web"), c("a", "vpc")}},
+		"nothing left of the older":            {[]db.RolloutCommit{c("b", "web")}, []db.RolloutCommit{c("a", "web")}, []db.RolloutCommit{c("b", "web")}},
+		"the same commit goes once":            {[]db.RolloutCommit{c("a", "web")}, []db.RolloutCommit{c("a", "vpc", "web")}, []db.RolloutCommit{c("a", "web", "vpc")}},
+		"only older ones":                      {nil, []db.RolloutCommit{c("a", "vpc")}, []db.RolloutCommit{c("a", "vpc")}},
+	} {
+		if got := withOlderCommits(x.commits, x.older); !reflect.DeepEqual(got, x.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, x.want)
+		}
 	}
 }
 
@@ -62,6 +129,18 @@ func TestCommentOnMergedPR(t *testing.T) {
 			{"number":3,"merge_commit_sha":"sha","merged_at":"2026-01-02T00:00:00Z"}]`)
 	})
 	mux.HandleFunc("/repos/acme/infra/issues/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if r.URL.Query().Get("since") != "2026-01-02T00:00:00Z" {
+				t.Errorf("comments since %q", r.URL.Query().Get("since"))
+			}
+			comments := []map[string]string{}
+			for _, p := range posted {
+				_, body, _ := strings.Cut(p, " ")
+				comments = append(comments, map[string]string{"body": body})
+			}
+			json.NewEncoder(w).Encode(comments)
+			return
+		}
 		var c struct{ Body string }
 		json.NewDecoder(r.Body).Decode(&c)
 		posted = append(posted, r.URL.Path+" "+c.Body)
@@ -74,17 +153,21 @@ func TestCommentOnMergedPR(t *testing.T) {
 	gh.BaseURL, _ = url.Parse(srv.URL + "/")
 	repo := &models.Repository{Owner: "acme", Name: "infra"}
 
-	if err := commentOnMergedPR(context.Background(), gh, repo, "sha", "hi"); err != nil {
+	if err := commentOnMergedPR(context.Background(), gh, repo, "sha", "hi", "<!-- 1 -->"); err != nil {
 		t.Fatal(err)
 	}
-	if len(posted) != 1 || posted[0] != "/repos/acme/infra/issues/3/comments hi" {
-		t.Fatalf("posted = %v", posted)
+	if len(posted) != 1 || posted[0] != "/repos/acme/infra/issues/3/comments hi\n<!-- 1 -->" {
+		t.Fatalf("posted = %q", posted)
 	}
-	if err := commentOnMergedPR(context.Background(), gh, repo, "direct", "hi"); err != nil || len(posted) != 1 {
+	// GitHub posted it but the answer was lost: trying again finds it.
+	if err := commentOnMergedPR(context.Background(), gh, repo, "sha", "hi", "<!-- 1 -->"); err != nil || len(posted) != 1 {
+		t.Fatalf("posted twice: %v %q", err, posted)
+	}
+	if err := commentOnMergedPR(context.Background(), gh, repo, "direct", "hi", "<!-- 2 -->"); err != nil || len(posted) != 1 {
 		t.Fatalf("a direct push has no pull request: %v %v", err, posted)
 	}
 	status = http.StatusForbidden
-	if err := commentOnMergedPR(context.Background(), gh, repo, "sha", "hi"); err == nil || !strings.Contains(err.Error(), "Read and write") {
+	if err := commentOnMergedPR(context.Background(), gh, repo, "sha", "hi", "<!-- 2 -->"); err == nil || !strings.Contains(err.Error(), "Read and write") {
 		t.Fatalf("without the permission: %v", err)
 	}
 }
@@ -115,6 +198,8 @@ func TestCommentWithNewToken(t *testing.T) {
 			case strings.HasSuffix(r.URL.Path, "/access_tokens"):
 				tokens++
 				status, body = http.StatusCreated, fmt.Sprintf(`{"token":"t%d","expires_at":%q}`, tokens, time.Now().Add(time.Hour).Format(time.RFC3339))
+			case strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet:
+				body = `[]`
 			case strings.HasSuffix(r.URL.Path, "/comments"):
 				attempts++
 				status, body = http.StatusForbidden, `{"message":"Resource not accessible by integration"}`
@@ -129,7 +214,7 @@ func TestCommentWithNewToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = NewPRCommenter(nil, nil, NewGitHubAccess(app, nil)).comment(context.Background(), repo, "sha", "hi")
+		err = NewPRCommenter(nil, nil, NewGitHubAccess(app, nil)).comment(context.Background(), repo, "sha", "hi", "<!-- 1 -->")
 		if (err == nil) != accepted || attempts != 2 || tokens != 2 || (posted == 1) != accepted {
 			t.Fatalf("accepted=%v: err=%v attempts=%d tokens=%d posted=%d", accepted, err, attempts, tokens, posted)
 		}
@@ -170,13 +255,28 @@ func TestRolloutNews(t *testing.T) {
 	}
 	defer database.Exec(`DELETE FROM repositories WHERE id = $1`, repo.ID)
 
-	said := 0
-	e := &RolloutEngine{store: rollouts, announce: func(*db.Rollout) { said++ }}
-	start := func(commits []db.RolloutCommit) *db.Rollout {
+	var said []string // "commit: news", or "commit: failed" when GitHub fails
+	github := error(nil)
+	e := &RolloutEngine{store: rollouts, comment: func(_ *db.Rollout, c db.RolloutCommit, news []*db.RolloutItem) error {
+		text := c.SHA + ":"
+		for _, it := range news {
+			text += " " + it.Application + " " + it.Status
+		}
+		if github != nil {
+			text = c.SHA + ": failed"
+		}
+		said = append(said, text)
+		return github
+	}}
+	start := func(commits ...db.RolloutCommit) *db.Rollout {
 		t.Helper()
 		r := &db.Rollout{RepositoryID: repo.ID, CommitSHA: "abc", Commits: commits, Items: []*db.RolloutItem{
-			{Application: "vpc"}, {Application: "web", Position: 1}, {Application: "same", Position: 2, Status: db.ItemUnchanged}}}
+			{Application: "vpc"}, {Application: "web", Position: 1}, {Application: "broken", Position: 2}, {Application: "same", Position: 3, Status: db.ItemUnchanged}}}
 		if err := rollouts.Create(r); err != nil {
+			t.Fatal(err)
+		}
+		r.Items[1].Paused = true // web doesn't move by itself
+		if err := rollouts.UpdateItem(r.Items[1]); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -184,42 +284,95 @@ func TestRolloutNews(t *testing.T) {
 	set := func(it *db.RolloutItem, status string) {
 		t.Helper()
 		it.Status = status
-		if it.PlanOpID == "" {
-			it.PlanOpID = uuid.NewString()
-		}
+		it.PlanOpID = uuid.NewString()
 		if err := rollouts.UpdateItem(it); err != nil {
 			t.Fatal(err)
 		}
 	}
-	expect := func(r *db.Rollout, want bool, when string) {
+	expect := func(when string, want ...string) {
 		t.Helper()
-		if got := e.takeNews(r.ID); (got != nil) != want {
-			t.Fatalf("%s: news = %v, want %v", when, got != nil, want)
+		if !slices.Equal(said, want) {
+			t.Fatalf("%s: said %q, want %q", when, said, want)
 		}
+		said = nil
 	}
-	commits := []db.RolloutCommit{{RepositoryID: repo.ID, SHA: "abc"}}
+	commit := func(sha string, apps ...string) db.RolloutCommit {
+		return db.RolloutCommit{RepositoryID: repo.ID, SHA: sha, Applications: apps}
+	}
 
-	r := start(commits)
+	r := start(commit("a", "vpc", "web", "same"))
+	set(r.Items[2], db.ItemFailed)
 	set(r.Items[0], db.ItemPlanning)
-	expect(r, false, "planning")
+	e.tell(r.ID, false)
+	expect("planning, and another one it doesn't affect failed")
 	set(r.Items[0], db.ItemAwaitingYes)
-	expect(r, true, "waiting for a yes")
-	expect(r, false, "the same wait again")
+	e.tell(r.ID, false)
+	expect("waiting for a yes", "a: vpc awaiting_yes")
+	set(r.Items[0], db.ItemAwaitingYes) // planned again
+	e.tell(r.ID, false)
+	expect("the same wait again")
 	set(r.Items[0], db.ItemApplied)
-	set(r.Items[1], db.ItemAwaitingYes)
-	expect(r, true, "the next Application waits")
+	set(r.Items[1], db.ItemBlocked)
+	e.tell(r.ID, false)
+	expect("the next Application is blocked", "a: vpc applied web blocked")
 	set(r.Items[1], db.ItemApplied)
-	expect(r, false, "not marked as done yet")
 	rollouts.SetStatus(r.ID, "done")
-	expect(r, true, "done")
-	expect(r, false, "done, again")
+	e.tell(r.ID, false)
+	expect("everything it affects ended", "a: web applied")
+	e.retryComments()
+	expect("the end, again")
 
-	old := start(commits)
+	// GitHub fails for one commit: only that one is tried again.
+	r = start(commit("b", "vpc"), commit("c", "web"))
+	set(r.Items[0], db.ItemFailed)
+	github = errors.New("github down")
+	e.tell(r.ID, false)
+	expect("GitHub fails", "b: failed")
+	set(r.Items[1], db.ItemSkipped)
+	github = nil
+	rollouts.SetStatus(r.ID, "done")
+	e.retryComments()
+	expect("too soon to try b again", "c: web skipped")
+	for _, again := range e.retellAt {
+		again.at = time.Now()
+	}
+	e.retryComments()
+	expect("GitHub is back", "b: vpc failed")
+	e.retryComments()
+	expect("nothing left")
+	(&RolloutEngine{store: rollouts, comment: e.comment}).retryComments()
+	expect("nor after a restart")
+
+	// A restart before it could be posted.
+	r = start(commit("d", "vpc"))
+	set(r.Items[0], db.ItemFailed)
+	(&RolloutEngine{store: rollouts, comment: e.comment}).retryComments()
+	expect("after a restart", "d: vpc failed")
+
+	// A newer rollout goes on with a commit that was already told.
+	old := start(commit("e", "vpc", "web"))
 	set(old.Items[0], db.ItemAwaitingYes)
-	start(nil) // a newer commit
-	expect(old, false, "superseded")
+	e.tell(old.ID, false)
+	expect("before the newer one", "e: vpc awaiting_yes")
+	r = start(commit("f", "broken"), commit("e", "vpc", "web"))
+	set(old.Items[1], db.ItemFailed)
+	e.tell(old.ID, false)
+	expect("superseded")
+	set(r.Items[0], db.ItemAwaitingYes)
+	set(r.Items[1], db.ItemAwaitingYes)
+	e.tell(r.ID, false)
+	expect("the newer one", "e: web awaiting_yes")
 
-	manual := start(nil)
+	// All of a merge ended well, and another one came before saying it.
+	old = start(commit("g", "vpc"), commit("h", "vpc", "web"))
+	set(old.Items[0], db.ItemNoChanges)
+	set(old.Items[1], db.ItemPlanning)
+	r = start()
+	e.tell(old.ID, false)
+	expect("superseded, but g ended", "g: vpc no_changes")
+
+	manual := start()
 	set(manual.Items[0], db.ItemAwaitingYes)
-	expect(manual, false, "a forced Refresh has no commit")
+	e.tell(manual.ID, false)
+	expect("a forced Refresh has no commit")
 }

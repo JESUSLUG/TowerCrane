@@ -149,7 +149,14 @@ func (e *RolloutEngine) Replan(ev *evaluation, project, code *models.Repository,
 		}
 	}
 	var items []*db.RolloutItem
-	commits := []db.RolloutCommit{}
+	var commits []db.RolloutCommit // the new ones, to comment about
+	comment := func(repo *models.Repository, sha, since string) {
+		c := db.RolloutCommit{RepositoryID: repo.ID, SHA: sha, Since: since}
+		c.Applications = slices.DeleteFunc(ev.affectedBy(c, repo.FullName), func(a string) bool { return !again[a] })
+		if len(c.Applications) > 0 {
+			commits = append(commits, c)
+		}
+	}
 	for _, it := range r.Items {
 		if !again[it.Application] {
 			continue
@@ -161,21 +168,22 @@ func (e *RolloutEngine) Replan(ev *evaluation, project, code *models.Repository,
 		if !declared {
 			continue // no longer in the manifests
 		}
-		if it.Application == name {
-			if r.CommitSHA != ev.configHead && it.ConfigSHA != ev.configHead {
-				commits = append(commits, db.RolloutCommit{RepositoryID: project.ID, SHA: ev.configHead})
+		if it.Application == name && e.comment != nil {
+			since := it.ConfigSHA
+			if since == "" {
+				since = r.CommitSHA
+			}
+			if since != ev.configHead {
+				comment(project, ev.configHead, since)
 			}
 			if code.ID != project.ID && it.SourceSHA != head.SHA {
-				commits = append(commits, db.RolloutCommit{RepositoryID: code.ID, SHA: head.SHA})
+				comment(code, head.SHA, it.SourceSHA)
 			}
 		}
 		it.ConfigSHA, it.SourceSHA, it.SourceRepo = ev.configHead, head.SHA, head.Repo
 		items = append(items, it)
 	}
-	if r.Status == "running" || len(commits) == 0 { // the others go on
-		commits = append(slices.Clone(r.Commits), commits...)
-	}
-	if err := e.store.Replan(r, items, commits); err != nil {
+	if err := e.store.Replan(r, items, withOlderCommits(commits, r.Commits)); err != nil {
 		return false, err
 	}
 	go e.Advance(r.ID)

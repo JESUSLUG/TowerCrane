@@ -238,16 +238,11 @@ func validSignature(secret string, body []byte, header string) bool {
 // once: every project that uses the repository (as its configuration or as
 // a source of code) rolls out.
 func (h *WebhookHandler) onDefaultBranchCommit(repo *models.Repository, sha string) {
-	if claimed, err := h.claimCommit(repo, sha); err != nil || !claimed {
+	commit, claimed, err := h.claimCommit(repo, sha)
+	if err != nil || !claimed {
 		return // already handled (webhook and poller both saw it)
 	}
-	h.onClaimedCommit(repo, sha)
-}
-
-// onClaimedCommit keeps the commit's files and rolls out the projects that
-// use the repository.
-func (h *WebhookHandler) onClaimedCommit(repo *models.Repository, sha string) {
-	h.onClaimedCommits(map[*models.Repository]string{repo: sha}, "")
+	h.onClaimedCommits(map[*models.Repository]db.RolloutCommit{repo: commit}, "")
 }
 
 // onClaimedCommits keeps the new commits' files and rolls out every project
@@ -255,12 +250,12 @@ func (h *WebhookHandler) onClaimedCommit(repo *models.Repository, sha string) {
 // or "") is rolled out planning everything (Refresh with force). It returns
 // how many rollouts started, without waiting for them; the error, already
 // logged, says that some repository couldn't be read.
-func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string, forceProject string) (int, error) {
+func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]db.RolloutCommit, forceProject string) (int, error) {
 	var failed error
 	ctx := context.Background()
 	projects := map[string][]db.RolloutCommit{} // project ID -> its new commits
-	for repo, sha := range commits {
-		if _, err := h.snapshots.readSnapshot(ctx, h.gh, repo, sha); err != nil {
+	for repo, commit := range commits {
+		if _, err := h.snapshots.readSnapshot(ctx, h.gh, repo, commit.SHA); err != nil {
 			log.Printf("webhook: %s: %v", repo.FullName, err)
 			failed = fmt.Errorf("%s: %w", repo.FullName, err)
 		}
@@ -271,7 +266,7 @@ func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string,
 			continue
 		}
 		for _, id := range ids {
-			projects[id] = append(projects[id], db.RolloutCommit{RepositoryID: repo.ID, SHA: sha})
+			projects[id] = append(projects[id], commit)
 		}
 	}
 	if _, ok := projects[forceProject]; forceProject != "" && !ok {
@@ -297,11 +292,13 @@ func (h *WebhookHandler) onClaimedCommits(commits map[*models.Repository]string,
 // claimCommit records sha as handled; false means someone already did, or
 // that it only brings states since the previous one (TowerCrane's own
 // commits, see localstate.go): there is nothing to plan.
-func (h *WebhookHandler) claimCommit(repo *models.Repository, sha string) (bool, error) {
+func (h *WebhookHandler) claimCommit(repo *models.Repository, sha string) (db.RolloutCommit, bool, error) {
+	commit := db.RolloutCommit{RepositoryID: repo.ID, SHA: sha}
 	if sha == "" {
-		return true, nil
+		return commit, true, nil
 	}
 	claimed, previous, err := h.repoStore.ClaimCommit(repo.ID, sha)
+	commit.Since = previous
 	if err != nil {
 		log.Printf("failed to record commit %s for %s: %v", sha, repo.FullName, err)
 	}
@@ -313,10 +310,10 @@ func (h *WebhookHandler) claimCommit(repo *models.Repository, sha string) (bool,
 			if _, err := h.snapshots.readSnapshot(ctx, h.gh, repo, sha); err != nil {
 				log.Printf("webhook: %s: %v", repo.FullName, err)
 			}
-			return false, nil
+			return commit, false, nil
 		}
 	}
-	return claimed, err
+	return commit, claimed, err
 }
 
 // processPush starts the rollout of a project (its configuration
@@ -357,7 +354,7 @@ func (h *WebhookHandler) processPush(project *models.Repository, planAll bool, c
 			}
 		}
 	}
-	return h.rollouts.Start(project, ev.configHead, ev.apps, ev.reasons, ev.codeHeads, ev.prunes, commits), nil
+	return h.rollouts.Start(project, ev.configHead, ev.apps, ev.reasons, ev.codeHeads, ev.prunes, h.toComment(ev, project, commits)), nil
 }
 
 // RecheckAll makes the next poll or Refresh look at every project that was
@@ -476,15 +473,14 @@ func (h *WebhookHandler) evaluate(project *models.Repository, all bool) (*evalua
 	}
 
 	ev := &evaluation{configRepo: project.FullName, configHead: configHead, apps: rolled, inputs: inputs, codeHeads: codeHeads,
-		prunes: h.prunesFor(project, configHead, codeGone), changes: h.compareFunc(ctx, project), before: h.manifestFunc(ctx, project)}
+		prunes: h.prunesFor(project, configHead, codeGone), latest: latest, changes: h.compareFunc(ctx, project), before: h.manifestFunc(ctx, project)}
+	if pm, err := manifest.FindProject(configFiles); err == nil && pm != nil {
+		ev.projectFile = pm.File
+	}
 	if all {
 		return ev, nil
 	}
 	ev.reasons = affectedApps(inputs, ev.configRepo, configHead, ev.changes, ev.before)
-	ev.latest = latest
-	if pm, err := manifest.FindProject(configFiles); err == nil && pm != nil {
-		ev.projectFile = pm.File
-	}
 	return ev, nil
 }
 

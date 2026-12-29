@@ -101,7 +101,7 @@ func (p *Poller) pollOnce(ctx context.Context) {
 		return
 	}
 	// The new commits of a poll go together: one rollout covers them all.
-	claimed := map[*models.Repository]string{}
+	claimed := map[*models.Repository]db.RolloutCommit{}
 	for _, repo := range repos {
 		if ctx.Err() != nil {
 			break
@@ -119,7 +119,7 @@ func (p *Poller) pollOnce(ctx context.Context) {
 	}()
 }
 
-func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository, claimed map[*models.Repository]string) {
+func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository, claimed map[*models.Repository]db.RolloutCommit) {
 	client, err := p.gh.Client(ctx, repo)
 	if err != nil {
 		log.Printf("poller: %s: %v", repo.FullName, err)
@@ -152,8 +152,8 @@ func (p *Poller) pollRepo(ctx context.Context, repo *models.Repository, claimed 
 			if _, err := p.hooks.snapshots.readSnapshot(ctx, p.gh, repo, sha); err != nil {
 				log.Printf("poller: %s: %v", repo.FullName, err)
 			}
-			if ok, err := p.hooks.claimCommit(repo, sha); err == nil && ok {
-				claimed[repo] = sha
+			if commit, ok, err := p.hooks.claimCommit(repo, sha); err == nil && ok {
+				claimed[repo] = commit
 			}
 		}
 	}
@@ -235,7 +235,7 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 	if sources, err := p.hooks.projects.Sources(repo.ID); err == nil {
 		repos = append(repos, sources...)
 	}
-	claimed := map[*models.Repository]string{}
+	claimed := map[*models.Repository]db.RolloutCommit{}
 	read := true // every new commit was read before, for example by Refresh in Team
 	var head string
 	var heads []string
@@ -264,12 +264,12 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 		}
 		heads = append(heads, fmt.Sprintf("%s (%s)", r.FullName, short(sha)))
 		last := p.hooks.snapshots.Get(r.ID)
-		ok, err := p.hooks.claimCommit(r, sha)
+		commit, ok, err := p.hooks.claimCommit(r, sha)
 		if err != nil {
 			return giveUp(err)
 		}
 		if ok {
-			claimed[r] = sha
+			claimed[r] = commit
 			read = read && last != nil && last.SHA == sha
 		} else if _, err := p.hooks.snapshots.readSnapshot(ctx, p.gh, r, sha); err != nil {
 			// Nothing new, but make sure the pages show this commit (e.g.
@@ -305,8 +305,8 @@ func (p *Poller) Refresh(ctx context.Context, repo *models.Repository, force boo
 		return &RefreshResult{CommitSHA: head, Processing: true, Message: "Planning every Application of " + repo.FullName + " again (" + short(head) + ")"}, nil
 	case started > 0:
 		names := make([]string, 0, len(claimed))
-		for r, sha := range claimed {
-			names = append(names, fmt.Sprintf("%s (%s)", r.FullName, short(sha)))
+		for r, commit := range claimed {
+			names = append(names, fmt.Sprintf("%s (%s)", r.FullName, short(commit.SHA)))
 		}
 		if len(names) == 0 { // missed before
 			names = heads

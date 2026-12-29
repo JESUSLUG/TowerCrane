@@ -21,8 +21,9 @@ type Rollout struct {
 	CreatedAt  time.Time      `json:"created_at"`
 	UpdatedAt  time.Time      `json:"updated_at"`
 	Items      []*RolloutItem `json:"items"`
-	// Commits are the new commits that started it, for the comments on
-	// their pull requests. Empty when a person asked for it (forced Refresh).
+	// Commits are the ones to comment about on their pull requests: the new
+	// commits that started it, and the ones of the rollout before it whose
+	// Applications hadn't ended well. Empty without comments.
 	Commits []RolloutCommit `json:"-"`
 }
 
@@ -31,6 +32,12 @@ type Rollout struct {
 type RolloutCommit struct {
 	RepositoryID string `json:"repository_id"`
 	SHA          string `json:"sha"`
+	// Since is the commit handled before this one ("": none), only known
+	// until the rollout starts.
+	Since string `json:"-"`
+	// Applications are the ones the commit affects, directly or through
+	// dependsOn: its pull request is only told about them.
+	Applications []string `json:"applications"`
 }
 
 // Rollout item statuses.
@@ -90,18 +97,6 @@ type RolloutItem struct {
 	// source.path), so this item plans to destroy it with the code of its
 	// last apply.
 	Prune bool `json:"prune"`
-	// Announced is the outcome last commented on the pull request (see
-	// AnnounceKey), so it is commented only once.
-	Announced string `json:"-"`
-}
-
-// AnnounceKey identifies the item's current outcome: its status and the
-// operation it comes from.
-func (it *RolloutItem) AnnounceKey() string {
-	if it.ApplyOpID != "" {
-		return it.Status + ":" + it.ApplyOpID
-	}
-	return it.Status + ":" + it.PlanOpID
 }
 
 type RolloutStore struct {
@@ -146,7 +141,16 @@ func (s *RolloutStore) CreateTables() error {
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS prune BOOLEAN NOT NULL DEFAULT FALSE;
 	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS config_sha VARCHAR(40);
 	ALTER TABLE rollouts ADD COLUMN IF NOT EXISTS commits TEXT NOT NULL DEFAULT '[]';
-	ALTER TABLE rollout_items ADD COLUMN IF NOT EXISTS announced VARCHAR(80) NOT NULL DEFAULT '';
+
+	-- What the pull request of a commit was last told about each Application.
+	CREATE TABLE IF NOT EXISTS pull_request_comments (
+		project_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		repository_id UUID NOT NULL,
+		sha VARCHAR(40) NOT NULL,
+		application VARCHAR(255) NOT NULL,
+		status VARCHAR(20) NOT NULL,
+		PRIMARY KEY (project_id, repository_id, sha, application)
+	);
 	`)
 	return err
 }
@@ -215,7 +219,7 @@ func nonNilStrings(s []string) []string {
 
 func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 	rows, err := s.db.Query(`SELECT rollout_id, application, position, depends_on, status, paused,
-		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at, prune, announced,
+		COALESCE(plan_op_id::text, ''), COALESCE(apply_op_id::text, ''), COALESCE(message, ''), updated_at, prune,
 		COALESCE(source_sha, ''), COALESCE(source_repo, ''), COALESCE(config_sha, '')
 		FROM rollout_items WHERE rollout_id = $1 ORDER BY position, application`, rolloutID)
 	if err != nil {
@@ -227,7 +231,7 @@ func (s *RolloutStore) items(rolloutID string) ([]*RolloutItem, error) {
 		it := &RolloutItem{}
 		var deps string
 		if err := rows.Scan(&it.RolloutID, &it.Application, &it.Position, &deps, &it.Status, &it.Paused,
-			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt, &it.Prune, &it.Announced,
+			&it.PlanOpID, &it.ApplyOpID, &it.Message, &it.UpdatedAt, &it.Prune,
 			&it.SourceSHA, &it.SourceRepo, &it.ConfigSHA); err != nil {
 			return nil, err
 		}
@@ -315,11 +319,50 @@ func (s *RolloutStore) Replan(r *Rollout, items []*RolloutItem, commits []Rollou
 	return tx.Commit()
 }
 
-// SetAnnounced records that an item's outcome was commented (AnnounceKey).
-func (s *RolloutStore) SetAnnounced(it *RolloutItem, key string) error {
-	_, err := s.db.Exec(`UPDATE rollout_items SET announced = $1 WHERE rollout_id = $2 AND application = $3`,
-		key, it.RolloutID, it.Application)
-	return err
+// Told returns the status of each Application that the pull request of a
+// commit was last told.
+func (s *RolloutStore) Told(projectID string, c RolloutCommit) (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT application, status FROM pull_request_comments
+		WHERE project_id = $1 AND repository_id = $2 AND sha = $3`, projectID, c.RepositoryID, c.SHA)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	told := map[string]string{}
+	for rows.Next() {
+		var app, status string
+		if err := rows.Scan(&app, &status); err != nil {
+			return nil, err
+		}
+		told[app] = status
+	}
+	return told, rows.Err()
+}
+
+// SetTold records, as one change, that the pull request of a commit was told
+// the status of these items.
+func (s *RolloutStore) SetTold(projectID string, c RolloutCommit, items []*RolloutItem) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, it := range items {
+		if _, err := tx.Exec(`INSERT INTO pull_request_comments (project_id, repository_id, sha, application, status)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (project_id, repository_id, sha, application) DO UPDATE SET status = EXCLUDED.status`,
+			projectID, c.RepositoryID, c.SHA, it.Application, it.Status); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ToTell lists the rollouts that may have something left to comment: the
+// running ones and the ones that ended, or were superseded, after a time.
+func (s *RolloutStore) ToTell(endedAfter time.Time) ([]string, error) {
+	return s.ids(`SELECT id FROM rollouts WHERE commits <> '[]' AND (status = 'running' OR updated_at > $1)
+		ORDER BY created_at`, endedAfter)
 }
 
 // FindByPlan returns the rollout item a plan operation belongs to.
@@ -329,12 +372,19 @@ func (s *RolloutStore) FindByPlan(planOpID string) (rolloutID, application strin
 	return
 }
 
-// AwaitingYes returns the running rollout where an Application waits for a
-// "yes" ("": none).
-func (s *RolloutStore) AwaitingYes(repoID, application string) (rolloutID string, err error) {
+// endedBadly are the statuses a new plan of the Application can fix.
+const endedBadly = `('` + ItemFailed + `', '` + ItemBlocked + `', '` + ItemRejected + `', '` + ItemDiscarded + `', '` + ItemSkipped + `')`
+
+// WaitsFor returns the rollout that goes on with a new plan of an Application
+// ("": none): the running one where it waits for a "yes", or the project's
+// latest one if it didn't end well there. An emergency isn't part of a rollout
+// that already ended.
+func (s *RolloutStore) WaitsFor(plan *Operation) (rolloutID string, err error) {
 	err = s.db.QueryRow(`SELECT r.id FROM rollouts r JOIN rollout_items i ON i.rollout_id = r.id
-		WHERE r.repository_id = $1 AND r.status = 'running' AND i.application = $2 AND i.status = $3
-		ORDER BY r.created_at DESC LIMIT 1`, repoID, application, ItemAwaitingYes).Scan(&rolloutID)
+		WHERE r.repository_id = $1 AND i.application = $2 AND ((r.status = 'running' AND i.status = $3)
+			OR (r.status <> 'superseded' AND i.status IN `+endedBadly+` AND i.prune = $4 AND NOT $5
+				AND r.id = (SELECT id FROM rollouts WHERE repository_id = $1 ORDER BY created_at DESC LIMIT 1)))
+		ORDER BY r.created_at DESC LIMIT 1`, plan.RepositoryID, plan.Application, ItemAwaitingYes, plan.Prune, plan.Emergency).Scan(&rolloutID)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -344,15 +394,16 @@ func (s *RolloutStore) AwaitingYes(repoID, application string) (rolloutID string
 // ReplacePlan stores a plan's result (see SetPlanResult) and, as one change,
 // makes the rollout follow it instead of the plan it supersedes: it waits for
 // the new plan's "yes", or is done if there is nothing to change. message is
-// the item's while it waits. A wait already commented on the pull request
-// isn't commented again. A destroy (Prune) is only replaced by another one.
+// the item's while it waits. A destroy (Prune) is only replaced by another one.
+// An item that hadn't ended well goes on too, and with it the ones skipped
+// (they are skipped again if something else they depend on failed).
 func (s *RolloutStore) ReplacePlan(ops *OperationStore, rolloutID string, plan *Operation, message string) error {
 	return ops.setPlanResult(plan, func(tx *sql.Tx) error {
 		status := ItemAwaitingYes
 		switch {
 		case plan.AwaitingConfirmation:
 		case plan.HasChanges:
-			return nil // blocked or rejected: the older plan keeps waiting
+			return nil // blocked or rejected: the item stays as it was
 		case plan.Prune:
 			status, message = ItemDestroyed, "Nothing left to destroy"
 		default:
@@ -360,18 +411,41 @@ func (s *RolloutStore) ReplacePlan(ops *OperationStore, rolloutID string, plan *
 		}
 		// The older plan may have been confirmed or discarded meanwhile: then
 		// it wasn't superseded, and the item stays with it.
-		_, err := tx.Exec(`UPDATE rollout_items i SET status = $1, message = NULLIF($2, ''), plan_op_id = $3::uuid, updated_at = $4,
-			announced = CASE WHEN announced = $5 || ':' || plan_op_id::text THEN $5 || ':' || $3::text ELSE announced END
+		if _, err := tx.Exec(`UPDATE rollout_items i SET status = $1, message = NULLIF($2, ''), plan_op_id = $3::uuid, updated_at = $4
 			FROM operations o WHERE i.rollout_id = $6 AND i.application = $7 AND i.status = $5 AND i.prune = $8
 			AND o.id = i.plan_op_id AND NOT o.awaiting_confirmation AND o.policy_note = $9`,
-			status, message, plan.ID, time.Now(), ItemAwaitingYes, rolloutID, plan.Application, plan.Prune, supersededNote)
+			status, message, plan.ID, time.Now(), ItemAwaitingYes, rolloutID, plan.Application, plan.Prune, supersededNote); err != nil {
+			return err
+		}
+		if plan.Emergency {
+			return nil
+		}
+		res, err := tx.Exec(`UPDATE rollout_items i SET status = $1, message = NULLIF($2, ''), plan_op_id = $3::uuid, apply_op_id = NULL, updated_at = $4
+			FROM rollouts r WHERE i.rollout_id = $5 AND i.application = $6 AND i.prune = $7 AND i.status IN `+endedBadly+`
+			AND r.id = i.rollout_id AND r.status <> 'superseded'`,
+			status, message, plan.ID, time.Now(), rolloutID, plan.Application, plan.Prune)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(`UPDATE rollout_items SET status = $1, message = NULL, updated_at = $2 WHERE rollout_id = $3 AND status = $4`,
+			ItemWaiting, time.Now(), rolloutID, ItemSkipped); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE rollouts SET status = 'running', updated_at = $1 WHERE id = $2`, time.Now(), rolloutID)
 		return err
 	})
 }
 
 // Running lists the rollouts that haven't ended.
 func (s *RolloutStore) Running() ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM rollouts WHERE status = 'running' ORDER BY created_at`)
+	return s.ids(`SELECT id FROM rollouts WHERE status = 'running' ORDER BY created_at`)
+}
+
+func (s *RolloutStore) ids(query string, args ...any) ([]string, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
