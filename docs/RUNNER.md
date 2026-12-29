@@ -7,7 +7,7 @@ clone of the repository and as the server's OS user. It works the same in both s
 | Setup | The engines |
 |---|---|
 | On a machine (`go run ./cmd`) | The ones installed on the server's `PATH` |
-| In a container (`docker compose up`) | The ones the backend's image was built with |
+| In a container (docker compose) | The ones the backend's image was built with |
 
 The clone keeps `.terraform` between operations, so `init` doesn't download again the providers a directory
 already has. Commit `.terraform.lock.hcl` so every run gets exactly the same, checksum-verified providers.
@@ -37,15 +37,10 @@ Workers that isolate each operation are planned as an option
 ## Database password
 
 `docker-compose.yml` creates the database with the password `towercrane`, which anyone can guess. Before the first
-start, set another one in a `.env` file next to it:
+start, set `DB_PASSWORD` in `backend/.env` to another one (`openssl rand -hex 24`).
 
-```bash
-echo "DB_PASSWORD=$(openssl rand -hex 24)" >> .env
-```
-
-If the backend runs outside compose, use the same `DB_PASSWORD` in `backend/.env`. Postgres only reads the
-variable when it creates the database. To change the password of an existing one, set it there too, then add the
-new one to `.env` and recreate the containers with `docker compose up -d`:
+Postgres only reads the variable when it creates the database. To change the password of an existing one, set it
+in Postgres too, then in `backend/.env`, and start again with `docker compose --env-file backend/.env up -d`:
 
 ```bash
 docker compose exec postgres psql -U towercrane -c '\password towercrane'
@@ -68,13 +63,13 @@ docker compose exec postgres psql -U towercrane -c '\password towercrane'
 `TOWERCRANE_ENGINES` is a comma-separated list of what this installation offers: `opentofu` and
 `terragrunt`. An Application can only use what is in it (see [Engines](./MANIFESTS.md#engines)).
 
-- **On a machine**, set it in `backend/.env` and install the binaries. The versions are the machine's.
-- **With docker compose**, set it in a `.env` file next to `docker-compose.yml` and rebuild, since the image is
-  built with that list:
+Set it in `backend/.env`:
+
+- **On a machine**, install the binaries too. The versions are the machine's.
+- **With docker compose**, rebuild, since the image is built with that list:
 
 ```bash
-echo 'TOWERCRANE_ENGINES=opentofu' >> .env
-docker compose up -d --build
+docker compose --env-file backend/.env up -d --build
 ```
 
 The image's versions are the `TOFU_VERSION` (1.13.9) and `TERRAGRUNT_VERSION` (v1.2.1) build arguments of
