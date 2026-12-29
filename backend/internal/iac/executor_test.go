@@ -120,31 +120,16 @@ func TestPlanMissingWorkingDir(t *testing.T) {
 }
 
 func TestRunnerFromEnv(t *testing.T) {
-	t.Setenv("TOWERCRANE_RUNNER", "")
-	if r, err := NewRunnerFromEnv(nil, "test"); err != nil || r.Name() != "local" {
-		t.Fatalf("default: %v %v", r, err)
+	for _, v := range []string{"", "local", " Local "} {
+		t.Setenv("TOWERCRANE_RUNNER", v)
+		if r, err := NewRunnerFromEnv(nil); err != nil || r.Name() != "local" {
+			t.Fatalf("%q: %v %v", v, r, err)
+		}
 	}
-	t.Setenv("TOWERCRANE_RUNNER", "ssh")
-	if _, err := NewRunnerFromEnv(nil, "test"); err == nil {
-		t.Fatal("an unknown runner must be refused")
-	}
-}
-
-func TestDockerConfigFromEnv(t *testing.T) {
-	t.Setenv("TOWERCRANE_RUNNER_MEMORY", "1g")
-	t.Setenv("TOWERCRANE_RUNNER_CPUS", "1.5")
-	cfg, err := DockerConfigFromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Memory != 1<<30 || cfg.CPUs != 1.5 || cfg.Image == "" || cfg.Network == "" {
-		t.Fatalf("cfg = %+v", cfg)
-	}
-	if _, _, err := parseUser("0:0"); err == nil {
-		t.Fatal("root must be refused")
-	}
-	t.Setenv("TOWERCRANE_RUNNER_CPUS", "-1")
-	if _, err := DockerConfigFromEnv(); err == nil {
-		t.Fatal("negative CPUs must be refused")
+	for _, v := range []string{"docker", "ssh"} {
+		t.Setenv("TOWERCRANE_RUNNER", v)
+		if _, err := NewRunnerFromEnv(nil); err == nil {
+			t.Fatalf("%q must be refused, not run without isolation", v)
+		}
 	}
 }

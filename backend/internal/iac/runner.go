@@ -12,20 +12,13 @@ import (
 // A Runner is where TowerCrane runs the IaC engines (tofu,
 // terragrunt) on a repository's code.
 //
-//   - "local": a subprocess of the TowerCrane server, with a stripped
-//     environment. Simple, for development.
-//   - "docker": a throwaway, locked-down container per operation (see
-//     runner_docker.go). The repository's code (providers, local-exec,
-//     external data sources, Terragrunt hooks) then can't see the server,
-//     its database, other projects' workspaces or saved plans, and can't
-//     starve the server of CPU or memory.
-//
-// TOWERCRANE_RUNNER selects one ("local" by default; docker-compose sets
-// "docker").
+// The only one is LocalRunner: subprocesses of the TowerCrane server, with a
+// stripped environment but no isolation. A runner that works somewhere else
+// (on a copy of the repository) would implement this too.
 type Runner interface {
 	Name() string
 	// Check reports a clear error when the runner can't run these engine
-	// binaries (not installed, image missing, Docker unreachable...).
+	// binaries (not installed...).
 	Check(ctx context.Context, binaries []string) error
 	// Open starts a session for one operation, on the repository cloned at
 	// spec.RepoPath. Close it when the operation is done.
@@ -36,8 +29,7 @@ type Runner interface {
 type SessionSpec struct {
 	// RepoPath is the clone of the code repository on the server.
 	RepoPath string
-	// ID names the session (an operation ID) in container names, labels
-	// and logs.
+	// ID names the session (an operation ID).
 	ID string
 }
 
@@ -67,7 +59,7 @@ type Session interface {
 	// directory in the server's clone, which keeps them between operations.
 	// Missing ones are skipped.
 	SyncBack(sessionDir, hostDir string, names []string) error
-	// Close ends the session (a container is removed with everything in it).
+	// Close ends the session.
 	Close() error
 }
 
@@ -85,8 +77,7 @@ type Command struct {
 // ExitError is a command that ran and exited with a non-zero status.
 type ExitError struct {
 	Code int
-	// Reason explains an exit the command didn't choose (killed: out of
-	// memory, sandbox removed).
+	// Reason explains an exit the command didn't choose (killed...).
 	Reason string
 }
 
@@ -107,27 +98,27 @@ func exitCode(err error) (int, bool) {
 	return 0, false
 }
 
-// NewRunnerFromEnv builds the runner TOWERCRANE_RUNNER selects. baseEnv is
-// the environment the local runner starts from (the server's, minus every
-// secret: see cloud.BaseEnv); containers start from an empty one. instance
-// identifies this TowerCrane among others sharing a Docker host.
-func NewRunnerFromEnv(baseEnv func() []string, instance string) (Runner, error) {
+// NewRunnerFromEnv builds the runner. baseEnv is the environment it starts
+// from: the server's, minus every secret (see cloud.BaseEnv).
+// TOWERCRANE_RUNNER may only be "local" (or unset): with anything else the
+// server must not start, since whoever set it expects isolated runs.
+func NewRunnerFromEnv(baseEnv func() []string) (Runner, error) {
 	if _, err := EnginesFromEnv(); err != nil {
 		return nil, err
 	}
-	switch kind := strings.ToLower(strings.TrimSpace(os.Getenv("TOWERCRANE_RUNNER"))); kind {
-	case "", "local":
+	switch kind := strings.ToLower(envOr("TOWERCRANE_RUNNER", "local")); kind {
+	case "local":
 		return &LocalRunner{BaseEnv: baseEnv}, nil
-	case "docker":
-		cfg, err := DockerConfigFromEnv()
-		if err != nil {
-			return nil, err
-		}
-		cfg.Instance = instance
-		return NewDockerRunner(cfg)
 	default:
-		return nil, fmt.Errorf("TOWERCRANE_RUNNER=%q: use \"local\" or \"docker\"", kind)
+		return nil, fmt.Errorf("TOWERCRANE_RUNNER=%q: \"local\" is the only runner, and it doesn't isolate operations; remove the variable (see docs/RUNNER.md)", kind)
 	}
+}
+
+func envOr(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
 }
 
 // engineEnvOverride: binary paths for installs outside PATH (local runner).

@@ -449,7 +449,7 @@ function CloudTab() {
           <Field label="Region">
             <Input mono value={form.region} onChange={set('region')} required />
           </Field>
-          <Field label="Endpoint URL (optional)" hint="For Floci: http://localhost:4566 (with the docker runner, its container's IP). Leave empty for real AWS.">
+          <Field label="Endpoint URL (optional)" hint="For Floci: http://localhost:4566 (http://floci:4566 if TowerCrane runs with docker compose). Leave empty for real AWS.">
             <Input mono value={form.endpoint_url} onChange={set('endpoint_url')} />
           </Field>
         </form>

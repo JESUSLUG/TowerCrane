@@ -34,8 +34,7 @@ type OperationHandler struct {
 	repositoryStore *db.RepositoryStore
 	userStore       *db.UserStore
 
-	// runner is where the engines run: a local subprocess or a sandbox
-	// container per operation (TOWERCRANE_RUNNER, see iac/runner.go).
+	// runner is where the engines run (see iac/runner.go).
 	runner iac.Runner
 
 	// onPlanResolved tells the rollout engine that a plan waiting for a
@@ -929,8 +928,7 @@ func (oh *OperationHandler) prepareWorkspace(operation *db.Operation, repo *mode
 // the manifest's spec.variables as TF_VAR_<name>. TowerCrane never stores
 // application secrets: code that needs one reads it from the cloud (e.g.
 // AWS Secrets Manager). The runner adds what it needs to run the engines
-// (the local runner: the server environment minus every secret; a sandbox
-// container: nothing of the server).
+// (the server environment minus every secret).
 func (oh *OperationHandler) tofuEnv(repo *models.Repository, app *manifest.Application, live *liveLog) ([]string, error) {
 	var env []string
 
