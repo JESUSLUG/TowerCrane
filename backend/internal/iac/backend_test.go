@@ -48,15 +48,15 @@ func TestInitReadsTheBackend(t *testing.T) {
 	if err != nil || b.Type != "local" || b.LocalPath != "vpc/terraform.tfstate" {
 		t.Fatalf("no backend: %+v %v", b, err)
 	}
-	b, err = initWith(t, repo, local("states/prod/terraform.tfstate"), "docker")
+	b, err = initWith(t, repo, local("states/prod/terraform.tfstate"), "copy")
 	if err != nil || b.LocalPath != "vpc/states/prod/terraform.tfstate" {
 		t.Fatalf("local path: %+v %v", b, err)
 	}
 	if b, err = initWith(t, repo, local("/srv/x.tfstate"), "local"); err != nil || b.LocalPath != "/srv/x.tfstate" {
 		t.Fatalf("outside the repository: %+v %v", b, err)
 	}
-	for p, want := range map[string]string{"/srv/x.tfstate": "lost with the sandbox", "../../x.tfstate": "lost with the sandbox", "vpc.state": ".tfstate"} {
-		if _, err := initWith(t, repo, local(p), "docker"); err == nil || !strings.Contains(err.Error(), want) {
+	for p, want := range map[string]string{"/srv/x.tfstate": "lost after the operation", "../../x.tfstate": "lost after the operation", "vpc.state": ".tfstate"} {
+		if _, err := initWith(t, repo, local(p), "copy"); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: want %q, got %v", p, want, err)
 		}
 	}

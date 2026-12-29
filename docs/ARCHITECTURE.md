@@ -1,8 +1,7 @@
 # Architecture
 
 TowerCrane is one Go server (API, poller, rollout engine and Job scheduler), a PostgreSQL database and a
-React single-page app. Plans and applies run either as child processes of the server or, with
-`TOWERCRANE_RUNNER=docker`, in a throwaway container per operation ([RUNNER.md](./RUNNER.md)).
+React single-page app. Plans and applies run as child processes of the server ([RUNNER.md](./RUNNER.md)).
 
 ```
             browser (React + TypeScript + Tailwind)
@@ -62,7 +61,7 @@ same operations; the merged Job is the authorization, so its runs need no "yes".
 | `api` | HTTP handlers, poller, rollout engine, policy, Jobs, PR checks and comments |
 | `manifest` | Parsing and validating Project, Application, Group and Job manifests |
 | `tfmap` | HCL parsing: resource map, edit scope and plan address matching |
-| `iac` | Runs `tofu` / `terragrunt`; `local` and `docker` runners |
+| `iac` | Runs `tofu` / `terragrunt` |
 | `git` | Clones and updates workspaces, diffs between commits |
 | `githubapp` | GitHub App authentication and installation tokens |
 | `auth` | Email/password and GitHub sign-in, JWT sessions, permissions (role + where) |
@@ -78,12 +77,9 @@ same operations; the merged Job is the authorization, so its runs need no "yes".
   GitHub (branch protection, `CODEOWNERS`). TowerCrane reports how well each repository is protected.
 - **Credentials.** Cloud keys and GitHub tokens are encrypted at rest. Every run starts from an environment
   with all cloud credential variables removed and receives only the account its Group is allowed to use.
-- **Untrusted code.** Plans execute repository code (providers, external data sources, `local-exec`). The
-  `docker` runner isolates each run in its own container; with the `local` runner the server process is at
-  least made non-dumpable.
-- **Known limit: the Docker proxy.** It filters Docker API endpoints, not container options, so a
-  compromised backend could create a privileged container that mounts the host. Details and mitigations
-  in [RUNNER.md](./RUNNER.md#known-limitations).
+- **Repository code is trusted.** Plans execute it (providers, external data sources, `local-exec`) as the
+  server's user, without isolation. The server's secrets are kept out of its environment and the server process
+  is non-dumpable, but it can read the other workspaces. Details in [RUNNER.md](./RUNNER.md#no-isolation).
 - **Sessions.** JWTs signed with `JWT_SECRET` (random, 32+ characters, required), valid for 24 hours. The
   API only accepts browser requests from `FRONTEND_URL` and `TOWERCRANE_CORS_ORIGINS`.
 

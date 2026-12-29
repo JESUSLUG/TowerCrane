@@ -76,22 +76,3 @@ func TestExecutorRefusesDisabledEngine(t *testing.T) {
 		e.Close()
 	}
 }
-
-func TestCheckImageEngines(t *testing.T) {
-	label := func(v string) map[string]string { return map[string]string{labelEngines: v} }
-	if err := checkImageEngines("img", label("opentofu,terragrunt"), []string{"tofu", "terragrunt"}); err != nil {
-		t.Error(err)
-	}
-	if err := checkImageEngines("img", nil, []string{"terraform"}); err != nil {
-		t.Errorf("an image without the label (a custom one) is not judged: %v", err)
-	}
-	err := checkImageEngines("img", label("opentofu"), []string{"tofu", "terragrunt"})
-	if err == nil || !strings.Contains(err.Error(), "rebuild") {
-		t.Errorf("an image built without the engine must say to rebuild it: %v", err)
-	}
-	// runner.Dockerfile refuses unlisted engines: rebuilding would fail.
-	err = checkImageEngines("img", label("opentofu"), []string{"terraform"})
-	if err == nil || strings.Contains(err.Error(), "rebuild") || !strings.Contains(err.Error(), "TOWERCRANE_RUNNER_IMAGE") {
-		t.Errorf("an unlisted engine needs the user's own image: %v", err)
-	}
-}

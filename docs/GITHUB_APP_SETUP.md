@@ -140,8 +140,6 @@ the plan or an error, only the project and Application names: anyone who can rea
    - Access key / secret: `test` / `test` (Floci accepts any non-empty value)
    - Region: `us-east-1`
    - Endpoint URL: `http://localhost:4566`, or `http://floci:4566` if the backend runs inside the same compose.
-     With `TOWERCRANE_RUNNER=docker` it must be an address the sandboxes reach
-     ([RUNNER.md](./RUNNER.md))
 3. **Save and verify**. TowerCrane calls STS `GetCallerIdentity` on Floci and checks the account ID.
 4. Declare it in the project's `project.yaml` (`cloudAccounts: [floci-dev]`) and merge: it is usable at once.
    For a project created by hand, pick it in the project's **Settings**.
@@ -154,6 +152,6 @@ account. It never inherits the server's own AWS, database, GitHub or TowerCrane 
 
 ### tofu
 
-With `docker compose`, operations run in the runner image, which has the engines (OpenTofu and Terragrunt by
+With `docker compose`, the backend's image has the engines (OpenTofu and Terragrunt by
 default). When running the backend with `go run`, install `git` and OpenTofu locally
 (https://opentofu.org/docs/intro/install/). See [RUNNER.md](./RUNNER.md#engines-and-versions).

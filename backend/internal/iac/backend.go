@@ -126,7 +126,7 @@ func (e *Executor) checkLocal(b *Backend) error {
 	inCache := strings.Contains("/"+b.LocalPath, "/"+terragruntCache+"/")
 	switch {
 	case e.config.Runner.Name() != "local" && (path.IsAbs(b.LocalPath) || inCache):
-		return fmt.Errorf("Blocked: the local state would be lost with the sandbox (%s). "+
+		return fmt.Errorf("Blocked: the local state would be lost after the operation (%s). "+
 			"Use a remote backend, or a path inside the repository (outside %s)", b.LocalPath, terragruntCache)
 	case !path.IsAbs(b.LocalPath) && !inCache && !strings.HasSuffix(b.LocalPath, ".tfstate"):
 		return fmt.Errorf("Blocked: the local state is %s, and TowerCrane only keeps files that end in .tfstate between operations", b.LocalPath)
