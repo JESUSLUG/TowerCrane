@@ -427,6 +427,16 @@ func (h *WebhookHandler) evaluate(project *models.Repository, all bool) (*evalua
 		}
 	}
 
+	rollouts, err := h.rollouts.store.ListByRepository(project.ID, 1)
+	if err != nil {
+		log.Printf("rollout: %s: %v", project.FullName, err)
+		return nil, err
+	}
+	var latest *db.Rollout
+	if len(rollouts) > 0 {
+		latest = rollouts[0]
+	}
+
 	// Each Application's code: its repository's current commit and files.
 	inputs := make([]appInputs, 0, len(rolled))
 	codeHeads := map[string]codeHead{}
@@ -451,8 +461,12 @@ func (h *WebhookHandler) evaluate(project *models.Repository, all bool) (*evalua
 		} else {
 			codeFiles = configFiles
 		}
-		if codeFiles != nil && codeIsGone(a, codeFiles) {
-			codeGone[a.Metadata.Name] = a
+		if codeFiles != nil {
+			if codeIsGone(a, codeFiles) {
+				codeGone[a.Metadata.Name] = a
+			} else {
+				in.CodeBack = pendingDestroy(latest, a.Metadata.Name)
+			}
 		}
 		if in.Settled, err = h.rollouts.store.LastSettled(project.ID, a.Metadata.Name); err != nil {
 			log.Printf("rollout: %s: %v", project.FullName, err)
@@ -467,14 +481,7 @@ func (h *WebhookHandler) evaluate(project *models.Repository, all bool) (*evalua
 		return ev, nil
 	}
 	ev.reasons = affectedApps(inputs, ev.configRepo, configHead, ev.changes, ev.before)
-	latest, err := h.rollouts.store.ListByRepository(project.ID, 1)
-	if err != nil {
-		log.Printf("rollout: %s: %v", project.FullName, err)
-		return nil, err
-	}
-	if len(latest) > 0 {
-		ev.latest = latest[0]
-	}
+	ev.latest = latest
 	if pm, err := manifest.FindProject(configFiles); err == nil && pm != nil {
 		ev.projectFile = pm.File
 	}

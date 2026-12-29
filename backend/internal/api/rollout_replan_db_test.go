@@ -49,14 +49,15 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		rollout string
 		plan    *db.Operation
 	}
-	newPlan := func(s *scenario) *db.Operation {
+	newPlanOf := func(s *scenario, prune bool) *db.Operation {
 		s.t.Helper()
-		op := &db.Operation{RepositoryID: s.repo.ID, UserID: user, Type: "plan", Status: "running", Application: "vpc", Environment: "vpc"}
+		op := &db.Operation{RepositoryID: s.repo.ID, UserID: user, Type: "plan", Status: "running", Application: "vpc", Environment: "vpc", Prune: prune}
 		if err := ops.Create(op); err != nil {
 			s.t.Fatal(err)
 		}
 		return op
 	}
+	newPlan := func(s *scenario) *db.Operation { s.t.Helper(); return newPlanOf(s, false) }
 	// finish ends a plan as afterPlan does.
 	finish := func(s *scenario, op *db.Operation, changes, waits bool, note string) {
 		s.t.Helper()
@@ -84,7 +85,7 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		})
 		s := &scenario{t: t, repo: repo, oh: NewOperationHandler(ops, repos, users, integrations, NewGitHubAccess(nil, users))}
 		NewRolloutEngine(s.oh, store, repos)
-		s.plan = newPlan(s)
+		s.plan = newPlanOf(s, prune)
 		finish(s, s.plan, true, true, "Waiting for the first plan")
 		r := &db.Rollout{RepositoryID: repo.ID, CommitSHA: "abc", Items: []*db.RolloutItem{
 			{Application: "vpc", Status: db.ItemAwaitingYes, Prune: prune},
@@ -220,11 +221,38 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		finish(s, newPlan(s), false, false, "No changes")
 		ends(s, db.ItemNoChanges, true)
 	})
-	t.Run("not the destroy that waits", func(t *testing.T) {
+	// A plan of the other kind (a destroy or not) can't take the place of the
+	// one the rollout waits for, so that one can still be approved.
+	for name, c := range map[string]struct {
+		prune, waits bool
+		end          string
+	}{
+		"a destroy waits, a plan without changes": {true, false, db.ItemDestroyed},
+		"a destroy waits, a plan that waits too":  {true, true, db.ItemDestroyed},
+		"a plan waits, a destroy without changes": {false, false, db.ItemApplied},
+		"a plan waits, a destroy that waits too":  {false, true, db.ItemApplied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := start(t, c.prune)
+			finish(s, newPlanOf(s, !c.prune), c.waits, c.waits, "The other kind")
+			if _, vpc, _ := get(s); vpc.PlanOpID != s.plan.ID || vpc.Status != db.ItemAwaitingYes {
+				t.Fatalf("a plan of another kind replaced the one that waits: %+v", vpc)
+			}
+			if a, err := ops.GetByID(s.plan.ID); err != nil || !a.AwaitingConfirmation {
+				t.Fatalf("the rollout waits for a plan nobody can approve: %+v %v", a, err)
+			}
+			apply(s, s.plan)
+			ends(s, c.end, true)
+		})
+	}
+	t.Run("a destroy no rollout follows any more", func(t *testing.T) {
 		s := start(t, true)
+		if err := store.Create(&db.Rollout{RepositoryID: s.repo.ID, CommitSHA: "def", Items: []*db.RolloutItem{{Application: "vpc", Status: db.ItemPlanning}}}); err != nil {
+			t.Fatal(err)
+		}
 		finish(s, newPlan(s), false, false, "No changes")
-		if _, vpc, _ := get(s); vpc.PlanOpID != s.plan.ID || vpc.Status == db.ItemNoChanges || vpc.Status == db.ItemDestroyed {
-			t.Fatalf("a plan of another kind replaced the destroy: %+v", vpc)
+		if a, err := ops.GetByID(s.plan.ID); err != nil || a.AwaitingConfirmation {
+			t.Fatalf("the destroy of a replaced rollout can still be approved: %+v %v", a, err)
 		}
 	})
 }

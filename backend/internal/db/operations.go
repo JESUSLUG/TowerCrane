@@ -323,7 +323,9 @@ const supersededNote = "Superseded by a newer plan"
 
 // SetPlanResult records what a successful plan found and what the policy
 // decided. A plan that awaits confirmation, or that finds nothing to change,
-// supersedes any older plan of the same Application that was still waiting.
+// supersedes any older plan of the same Application that was still waiting,
+// except one of the other kind (a destroy or not, see Prune) that a running
+// rollout follows: the rollout can't go on with this one instead.
 func (os *OperationStore) SetPlanResult(op *Operation) error {
 	return os.setPlanResult(op, nil)
 }
@@ -336,10 +338,12 @@ func (os *OperationStore) setPlanResult(op *Operation, also func(*sql.Tx) error)
 	}
 	defer tx.Rollback()
 	if op.AwaitingConfirmation || !op.HasChanges {
-		if _, err := tx.Exec(`UPDATE operations SET awaiting_confirmation = FALSE,
+		if _, err := tx.Exec(`UPDATE operations o SET awaiting_confirmation = FALSE,
 			policy_note = $4
-			WHERE repository_id = $1 AND application = $2 AND awaiting_confirmation AND id <> $3`,
-			op.RepositoryID, op.Application, op.ID, supersededNote); err != nil {
+			WHERE repository_id = $1 AND application = $2 AND awaiting_confirmation AND id <> $3
+			AND (prune = $5 OR NOT EXISTS (SELECT 1 FROM rollout_items i JOIN rollouts r ON r.id = i.rollout_id
+				WHERE i.plan_op_id = o.id AND r.status = 'running'))`,
+			op.RepositoryID, op.Application, op.ID, supersededNote, op.Prune); err != nil {
 			return err
 		}
 	}
