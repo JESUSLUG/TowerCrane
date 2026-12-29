@@ -313,11 +313,7 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 		groups = append(groups, out)
 	}
 
-	diagrams := diagramViews(loaded.Diagrams)
-	manifestWarnings := make([]string, 0, len(loaded.Warnings))
-	for _, w := range loaded.Warnings {
-		manifestWarnings = append(manifestWarnings, w.Error())
-	}
+	manifestWarnings := []string{}
 	if orgs, err := h.integrations.ConnectedOrgs(); err != nil {
 		log.Printf("map: %s: %v", repo.FullName, err)
 	} else {
@@ -375,7 +371,6 @@ func (h *MapHandler) GetResourceMap(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"applications":      applications,
 		"groups":            groups,
-		"diagrams":          diagrams,
 		"manifest_warnings": manifestWarnings,
 		"manifest_errors":   manifestErrors,
 		"orphaned":          orphaned,

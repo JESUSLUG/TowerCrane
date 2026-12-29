@@ -89,7 +89,7 @@ export function GroupPage() {
 
           <LockBanner repoId={repo_id} lock={lock} page="group" isAdmin={isAdmin} />
 
-          {/* First thing in a group: its Applications. (The kind: Diagram view is switched off for now.) */}
+          {/* First thing in a group: its Applications. */}
           <section aria-labelledby="apps-heading" className="mb-6 space-y-3">
             <h2 id="apps-heading" className="flex items-center gap-2 text-base font-semibold text-ink">
               <Boxes className="h-4 w-4 text-primary" aria-hidden="true" /> Applications

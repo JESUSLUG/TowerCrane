@@ -40,7 +40,7 @@ func TestCodeownersCoverage(t *testing.T) {
 		t.Errorf("a directory rule covers every manifest, got %v", uncovered)
 	}
 	_, uncovered := codeownersCoverage("/.towercrane/*.yaml @org/platform", manifest.DefaultLayout())
-	if strings.Join(uncovered, ",") != ".towercrane/sandbox/,.towercrane/groups/,.towercrane/diagrams/,.towercrane/jobs/" {
+	if strings.Join(uncovered, ",") != ".towercrane/sandbox/,.towercrane/groups/,.towercrane/jobs/" {
 		t.Errorf("*.yaml misses the subfolders, got %v", uncovered)
 	}
 	if _, uncovered := codeownersCoverage("/.towercrane/ @org/platform\n/.towercrane/jobs/", manifest.DefaultLayout()); strings.Join(uncovered, ",") != ".towercrane/jobs/" {

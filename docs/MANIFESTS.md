@@ -1,7 +1,7 @@
 # TowerCrane manifests reference
 
 TowerCrane decides what it manages, and how, from **manifests**: declarative
-YAML files (Applications, Groups, Jobs, Diagrams) in the project's **manifests folder**. By default
+YAML files (Applications, Groups, Jobs) in the project's **manifests folder**. By default
 that is `.towercrane/` at the root of the repository, next to the code; a repository that only
 holds configuration can keep them at its root instead (see [Manifests folder](#manifests-folder)).
 The OpenTofu code itself carries no TowerCrane annotations. Paths below use the default
@@ -319,7 +319,7 @@ anything that matters with a `delete` rule (`manual` or `reject`), or with OpenT
 
 TowerCrane follows GitOps strictly: **what is merged on the default branch is the policy**. There is
 no second approval of manifests inside TowerCrane. Who may change `.towercrane/` (Applications,
-Groups, Diagrams) is decided where the code lives, in GitHub:
+Groups, Jobs) is decided where the code lives, in GitHub:
 
 - protect the default branch and require pull requests;
 - add a `CODEOWNERS` rule for the manifests, e.g. `/.towercrane/ @your-org/platform` (or
@@ -677,45 +677,6 @@ and merges it. If the branch rules require a review or a check, the pull request
   separately, it stops until someone reverts the one in git or an admin runs an emergency plan, which takes it.
 - A `.gitignore` with `*.tfstate` doesn't get in the way.
 - A state may contain secrets. Committing it is each team's decision.
-
-## Diagrams (switched off)
-
-> **Switched off for now.** `kind: Diagram` was too early to be useful, so TowerCrane ignores Diagram
-> manifests (no error, no warning: repositories that have them keep working) and a group's page shows
-> its Applications as cards instead. The code is kept; it comes back by setting
-> `manifest.DiagramsEnabled = true` in the backend and rendering `GroupDiagram` on the group page.
-> What follows describes how it worked.
-
-The first thing a group's page showed was its **diagram**, drawn from TowerCrane's own data (not by
-parsing the OpenTofu code): the group's Applications, their `dependsOn` as solid arrows (the real
-apply order) and, live, the latest rollout. A running Application shows a spinning clock, and one
-waiting for a "yes" shows a speech bubble. Clicking an Application opens its page.
-
-A `kind: Diagram` manifest styles it:
-
-```yaml
-apiVersion: towercrane.io/v1alpha1
-kind: Diagram
-metadata:
-  name: sandbox
-spec:
-  group: sandbox                    # whose Applications it draws ("" = without group)
-  sections:
-    - name: Foundation
-      color: blue
-      apps: [vpc, ecr]
-  nodes:
-    vpc: {color: green, label: VPC}
-    ecr: {color: red}
-  links:                            # dashed, visual only: never changes the apply order
-    - {from: secrets, to: servicio-1, label: reads the secret}
-```
-
-Colors: red, orange, yellow, green, teal, blue, purple, pink, gray. Names that aren't Applications
-of the group are reported as warnings and ignored.
-
-A Diagram is TowerCrane YAML: what is merged is what is drawn, and who may change it is up to the
-repository's protection in GitHub, like the rest of `.towercrane/`.
 
 ## Jobs
 
