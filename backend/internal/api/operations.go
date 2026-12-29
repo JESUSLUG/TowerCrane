@@ -381,6 +381,14 @@ func (oh *OperationHandler) setPlanResult(plan *db.Operation) error {
 	return oh.operationStore.SetPlanResult(plan)
 }
 
+// retireOutdated is called right before an operation changes the
+// infrastructure, with the workspace lock held.
+func (oh *OperationHandler) retireOutdated(op *db.Operation) {
+	if err := oh.operationStore.RetireOutdated(op); err != nil {
+		log.Printf("operation %s: failed to retire the outdated plans: %v", op.ID, err)
+	}
+}
+
 // runOptions tweaks how an operation is executed.
 type runOptions struct {
 	// auto marks operations TowerCrane started on its own after a merge: a
@@ -527,6 +535,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 			oh.fail(operation, result.Output, why)
 			return
 		}
+		oh.retireOutdated(operation)
 		applied, err := executor.ApplyPlan(planFilePath(operation.ID))
 		oh.keepState(operation, ws, live)
 		removePlanFile(planFilePath(operation.ID))
@@ -553,6 +562,7 @@ func (oh *OperationHandler) runWith(operation *db.Operation, repo *models.Reposi
 			oh.fail(operation, "", why)
 			return
 		}
+		oh.retireOutdated(operation)
 		result, err := executor.Destroy()
 		oh.keepState(operation, ws, live)
 		if err != nil {
@@ -801,6 +811,7 @@ func (oh *OperationHandler) applySavedPlan(apply, plan *db.Operation, ws *appWor
 		oh.fail(apply, "", why)
 		return
 	}
+	oh.retireOutdated(apply)
 	result, err := executor.ApplyPlan(plan.PlanFile)
 	oh.keepState(apply, ws, live)
 	if err != nil {

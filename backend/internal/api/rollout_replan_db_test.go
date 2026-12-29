@@ -190,6 +190,36 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		apply(s, s.plan)
 		ends(s, db.ItemApplied, true)
 	})
+	t.Run("approved while planning again", func(t *testing.T) {
+		s := start(t, false)
+		b := newPlan(s)
+		if ok, err := ops.ClaimConfirmation(s.plan.ID, "Confirmed"); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		a := &db.Operation{RepositoryID: s.repo.ID, UserID: user, Type: "apply", Status: "pending", Application: "vpc", Environment: "vpc", SourcePlanID: s.plan.ID}
+		if err := ops.Create(a); err != nil {
+			t.Fatal(err)
+		}
+		s.oh.planResolved(s.plan.ID, a)
+		finish(s, b, true, true, "Waiting")
+		s.oh.retireOutdated(a) // the apply starts
+		if got, err := ops.GetByID(b.ID); err != nil || got.AwaitingConfirmation || !strings.HasPrefix(got.PolicyNote, "Outdated") {
+			t.Fatalf("a plan made before the apply can still be approved: %+v %v", got, err)
+		}
+		s.oh.complete(a, "success", "", "")
+		a.Status = "success"
+		s.oh.planResolved(s.plan.ID, a)
+		ends(s, db.ItemApplied, true)
+	})
+	t.Run("emergency apply keeps the plan the rollout waits for", func(t *testing.T) {
+		s := start(t, false)
+		s.oh.retireOutdated(&db.Operation{ID: uuid.NewString(), RepositoryID: s.repo.ID, Application: "vpc"})
+		if a, err := ops.GetByID(s.plan.ID); err != nil || !a.AwaitingConfirmation {
+			t.Fatalf("the rollout waits for a plan nobody can approve: %+v %v", a, err)
+		}
+		finish(s, newPlan(s), false, false, "No changes")
+		ends(s, db.ItemNoChanges, true)
+	})
 	t.Run("not the destroy that waits", func(t *testing.T) {
 		s := start(t, true)
 		finish(s, newPlan(s), false, false, "No changes")

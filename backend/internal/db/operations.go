@@ -356,6 +356,19 @@ func (os *OperationStore) setPlanResult(op *Operation, also func(*sql.Tx) error)
 	return tx.Commit()
 }
 
+// RetireOutdated takes back the plans of an Application that wait for a "yes"
+// when an operation is about to change its infrastructure: OpenTofu would
+// refuse them afterwards. The plan a running rollout follows stays, so the
+// rollout isn't left waiting for nothing.
+func (os *OperationStore) RetireOutdated(op *Operation) error {
+	_, err := os.db.Exec(`UPDATE operations o SET awaiting_confirmation = FALSE,
+		policy_note = 'Outdated: something else was applied after this plan was made'
+		WHERE repository_id = $1 AND application = $2 AND awaiting_confirmation AND id <> $3
+		AND NOT EXISTS (SELECT 1 FROM rollout_items i JOIN rollouts r ON r.id = i.rollout_id
+			WHERE i.plan_op_id = o.id AND r.status = 'running')`, op.RepositoryID, op.Application, op.ID)
+	return err
+}
+
 // ClaimConfirmation atomically takes a plan out of the "awaiting
 // confirmation" state, so two people clicking "yes" apply it only once.
 func (os *OperationStore) ClaimConfirmation(planID, note string) (bool, error) {

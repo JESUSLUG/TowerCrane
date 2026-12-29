@@ -413,6 +413,9 @@ When a rollout is waiting for a "yes" to an Application and you plan it again, t
 | Has no changes | Has nothing to wait for: the older plan is retired and the Applications that depend on it start |
 | Fails, or the policy blocks it | Keeps waiting for the older plan, which can still be approved |
 
+If you approve the older plan before the new one is ready, the older one is applied and the new one can't be approved:
+it was made before that apply. Plan again to see what is left to change.
+
 ### Status of an Application
 
 | Status | Its latest operation |
