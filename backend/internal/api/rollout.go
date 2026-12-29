@@ -37,6 +37,7 @@ type RolloutEngine struct {
 func NewRolloutEngine(ops *OperationHandler, store *db.RolloutStore, repoStore *db.RepositoryStore) *RolloutEngine {
 	e := &RolloutEngine{ops: ops, store: store, repoStore: repoStore, locks: map[string]*sync.Mutex{}, advancing: map[string]bool{}}
 	ops.onPlanResolved = e.onPlanResolved
+	ops.storePlan = e.storePlan
 	return e
 }
 
@@ -381,6 +382,26 @@ func (e *RolloutEngine) onPlanResolved(planID string, apply *db.Operation) {
 		unlock()
 		e.Advance(rolloutID)
 	}()
+}
+
+// storePlan stores a finished plan's result. When the rollout was waiting for
+// a "yes" to an older plan of the same Application ("Plan again"), it goes on
+// with this one.
+func (e *RolloutEngine) storePlan(plan *db.Operation) error {
+	rolloutID, err := e.store.AwaitingYes(plan.RepositoryID, plan.Application)
+	if err != nil {
+		return err
+	}
+	if rolloutID == "" {
+		return e.ops.operationStore.SetPlanResult(plan)
+	}
+	unlock := e.lock(rolloutID)
+	err = e.store.ReplacePlan(e.ops.operationStore, rolloutID, plan, firstLines(plan.PolicyNote, 2))
+	unlock()
+	if err == nil && !plan.HasChanges {
+		go e.Advance(rolloutID) // nothing to wait for: its dependents may start
+	}
+	return err
 }
 
 func (e *RolloutEngine) finishIfDone(r *db.Rollout) {

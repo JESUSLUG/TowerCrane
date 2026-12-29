@@ -329,6 +329,46 @@ func (s *RolloutStore) FindByPlan(planOpID string) (rolloutID, application strin
 	return
 }
 
+// AwaitingYes returns the running rollout where an Application waits for a
+// "yes" ("": none).
+func (s *RolloutStore) AwaitingYes(repoID, application string) (rolloutID string, err error) {
+	err = s.db.QueryRow(`SELECT r.id FROM rollouts r JOIN rollout_items i ON i.rollout_id = r.id
+		WHERE r.repository_id = $1 AND r.status = 'running' AND i.application = $2 AND i.status = $3
+		ORDER BY r.created_at DESC LIMIT 1`, repoID, application, ItemAwaitingYes).Scan(&rolloutID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return rolloutID, err
+}
+
+// ReplacePlan stores a plan's result (see SetPlanResult) and, as one change,
+// makes the rollout follow it instead of the plan it supersedes: it waits for
+// the new plan's "yes", or is done if there is nothing to change. message is
+// the item's while it waits. A wait already commented on the pull request
+// isn't commented again. A destroy (Prune) is only replaced by another one.
+func (s *RolloutStore) ReplacePlan(ops *OperationStore, rolloutID string, plan *Operation, message string) error {
+	return ops.setPlanResult(plan, func(tx *sql.Tx) error {
+		status := ItemAwaitingYes
+		switch {
+		case plan.AwaitingConfirmation:
+		case plan.HasChanges:
+			return nil // blocked or rejected: the older plan keeps waiting
+		case plan.Prune:
+			status, message = ItemDestroyed, "Nothing left to destroy"
+		default:
+			status, message = ItemNoChanges, ""
+		}
+		// The older plan may have been confirmed or discarded meanwhile: then
+		// it wasn't superseded, and the item stays with it.
+		_, err := tx.Exec(`UPDATE rollout_items i SET status = $1, message = NULLIF($2, ''), plan_op_id = $3::uuid, updated_at = $4,
+			announced = CASE WHEN announced = $5 || ':' || plan_op_id::text THEN $5 || ':' || $3::text ELSE announced END
+			FROM operations o WHERE i.rollout_id = $6 AND i.application = $7 AND i.status = $5 AND i.prune = $8
+			AND o.id = i.plan_op_id AND NOT o.awaiting_confirmation AND o.policy_note = $9`,
+			status, message, plan.ID, time.Now(), ItemAwaitingYes, rolloutID, plan.Application, plan.Prune, supersededNote)
+		return err
+	})
+}
+
 // Running lists the rollouts that haven't ended.
 func (s *RolloutStore) Running() ([]string, error) {
 	rows, err := s.db.Query(`SELECT id FROM rollouts WHERE status = 'running' ORDER BY created_at`)

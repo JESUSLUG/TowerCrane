@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"log"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/go-github/v56/github"
@@ -90,7 +91,29 @@ type BranchResponse struct {
 	IsDefault bool   `json:"is_default"`
 }
 
+// connectedCheck says whether a GitHub repository is one of the connected
+// ones: the same id (it may have been renamed) or the same name.
+func connectedCheck(connected []*models.Repository) func(githubID int64, fullName string) bool {
+	ids, names := map[int64]bool{}, map[string]bool{}
+	for _, r := range connected {
+		ids[r.GitHubID] = true
+		names[strings.ToLower(r.FullName)] = true
+	}
+	return func(githubID int64, fullName string) bool {
+		return ids[githubID] || names[strings.ToLower(fullName)]
+	}
+}
+
+// ListAvailableRepositories lists the repositories that can be connected:
+// those on GitHub that aren't connected yet.
 func (h *RepositoryHandler) ListAvailableRepositories(c *gin.Context) {
+	connected, err := h.repoStore.ListRepositories()
+	if err != nil {
+		log.Printf("Failed to list repositories: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list repositories"})
+		return
+	}
+	isConnected := connectedCheck(connected)
 	installations, err := h.integrations.ListInstallations()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list GitHub App installations"})
@@ -101,7 +124,7 @@ func (h *RepositoryHandler) ListAvailableRepositories(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "No GitHub account is connected yet. Go to Integrations → GitHub and connect one."})
 			return
 		}
-		h.listInstallationRepositories(c, installations)
+		h.listInstallationRepositories(c, installations, isConnected)
 		return
 	}
 
@@ -137,8 +160,11 @@ func (h *RepositoryHandler) ListAvailableRepositories(c *gin.Context) {
 		return
 	}
 
-	var results []RepositoryResponse
+	results := []RepositoryResponse{}
 	for _, repo := range userRepos {
+		if isConnected(repo.ID, repo.FullName) {
+			continue
+		}
 		results = append(results, RepositoryResponse{
 			ID:            repo.FullName,
 			Name:          repo.Name,
@@ -159,8 +185,9 @@ func (h *RepositoryHandler) ListAvailableRepositories(c *gin.Context) {
 }
 
 // listInstallationRepositories lists every repository the TowerCrane GitHub
-// App can access, across all installations TowerCrane knows about.
-func (h *RepositoryHandler) listInstallationRepositories(c *gin.Context, installations []db.Installation) {
+// App can access and isn't connected yet, across all installations TowerCrane
+// knows about.
+func (h *RepositoryHandler) listInstallationRepositories(c *gin.Context, installations []db.Installation, isConnected func(int64, string) bool) {
 	ctx := context.Background()
 	results := []RepositoryResponse{}
 	var failures []string
@@ -172,6 +199,9 @@ func (h *RepositoryHandler) listInstallationRepositories(c *gin.Context, install
 			continue
 		}
 		for _, r := range repos {
+			if isConnected(r.GetID(), r.GetFullName()) {
+				continue
+			}
 			results = append(results, RepositoryResponse{
 				ID:             r.GetFullName(),
 				Name:           r.GetName(),
@@ -228,6 +258,17 @@ func (h *RepositoryHandler) ConnectRepository(c *gin.Context) {
 	if err != nil {
 		log.Printf("Failed to get repo from GitHub: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch repository from GitHub"})
+		return
+	}
+
+	connected, err := h.repoStore.ListRepositories()
+	if err != nil {
+		log.Printf("Failed to list repositories: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save repository"})
+		return
+	}
+	if connectedCheck(connected)(repoInfo.GetID(), repoInfo.GetFullName()) {
+		c.JSON(http.StatusConflict, gin.H{"error": repoInfo.GetFullName() + " is already connected"})
 		return
 	}
 

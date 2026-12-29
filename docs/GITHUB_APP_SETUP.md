@@ -80,7 +80,7 @@ Restart the backend.
    Selecting repositories is how you connect specific repos.
 3. GitHub sends you back to TowerCrane, which asks before connecting the account. Connect only the ones you know:
    anyone can install a public app.
-4. **Repositories → Connect new** now lists every repo the app can see. Connect your project's repositories:
+4. **Repositories → Connect new** now lists every repo the app can see that isn't connected yet. Connect your project's repositories:
    the one with `project.yaml` (configuration) and its code repositories. The project appears in **Projects**
    on its own.
 
@@ -127,6 +127,8 @@ the plan or an error, only the project and Application names: anyone who can rea
   only the last one gets the comment, and its plan covers both.
 - If another merge comes before a plan is approved, the newer plan replaces it: the older pull request gets no
   further comments, and its links show the plan as it ended.
+- Planning an Application again while it waits for approval doesn't comment again: the final comment links to the plan
+  that was applied.
 
 ## 6. Add the Floci AWS account
 

@@ -318,20 +318,28 @@ func (os *OperationStore) UpdatePlan(id string, plan string) error {
 	return err
 }
 
+// supersededNote is the policy note of a plan another one replaced.
+const supersededNote = "Superseded by a newer plan"
+
 // SetPlanResult records what a successful plan found and what the policy
-// decided. A plan that awaits confirmation supersedes any older plan of the
-// same environment that was still waiting.
+// decided. A plan that awaits confirmation, or that finds nothing to change,
+// supersedes any older plan of the same Application that was still waiting.
 func (os *OperationStore) SetPlanResult(op *Operation) error {
+	return os.setPlanResult(op, nil)
+}
+
+// setPlanResult runs also, if any, in the same transaction.
+func (os *OperationStore) setPlanResult(op *Operation, also func(*sql.Tx) error) error {
 	tx, err := os.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if op.AwaitingConfirmation {
+	if op.AwaitingConfirmation || !op.HasChanges {
 		if _, err := tx.Exec(`UPDATE operations SET awaiting_confirmation = FALSE,
-			policy_note = 'Superseded by a newer plan'
+			policy_note = $4
 			WHERE repository_id = $1 AND application = $2 AND awaiting_confirmation AND id <> $3`,
-			op.RepositoryID, op.Application, op.ID); err != nil {
+			op.RepositoryID, op.Application, op.ID, supersededNote); err != nil {
 			return err
 		}
 	}
@@ -340,7 +348,25 @@ func (os *OperationStore) SetPlanResult(op *Operation) error {
 		op.HasChanges, op.AwaitingConfirmation, op.PolicyNote, op.PlanFile, op.ID, op.PlanSHA256); err != nil {
 		return err
 	}
+	if also != nil {
+		if err := also(tx); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// RetireOutdated takes back the plans of an Application that wait for a "yes"
+// when an operation is about to change its infrastructure: OpenTofu would
+// refuse them afterwards. The plan a running rollout follows stays, so the
+// rollout isn't left waiting for nothing.
+func (os *OperationStore) RetireOutdated(op *Operation) error {
+	_, err := os.db.Exec(`UPDATE operations o SET awaiting_confirmation = FALSE,
+		policy_note = 'Outdated: something else was applied after this plan was made'
+		WHERE repository_id = $1 AND application = $2 AND awaiting_confirmation AND id <> $3
+		AND NOT EXISTS (SELECT 1 FROM rollout_items i JOIN rollouts r ON r.id = i.rollout_id
+			WHERE i.plan_op_id = o.id AND r.status = 'running')`, op.RepositoryID, op.Application, op.ID)
+	return err
 }
 
 // ClaimConfirmation atomically takes a plan out of the "awaiting
