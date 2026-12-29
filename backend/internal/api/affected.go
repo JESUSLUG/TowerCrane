@@ -44,6 +44,9 @@ type appInputs struct {
 	CodeRepo string            // full name of its code repository
 	CodeHead string            // its code's current commit
 	CodeErr  error             // its code could not be read
+	// CodeBack: the running rollout was destroying it because its code was
+	// gone, and the code is there again.
+	CodeBack bool
 }
 
 // affectedApps decides, for every Application, whether the rollout plans it.
@@ -59,6 +62,10 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 			reasons[name] = err.Error() + ": planning to be safe"
 		} else if why != "" {
 			reasons[name] = why
+		} else if in.CodeBack {
+			// Restored as it was last applied, nothing changed. But the
+			// rollout can't go on with a destroy that no longer applies.
+			reasons[name] = "its code is back while its destroy was pending"
 		}
 	}
 
@@ -143,6 +150,14 @@ func touchesSince(in appInputs, configRepo, configHead string, changes changesFu
 		return fmt.Sprintf("%s and %d more file(s) changed", where, len(own)-1), nil
 	}
 	return "", nil
+}
+
+// pendingDestroy reports whether a rollout (nil: none) is still running and
+// hasn't ended the destroy of an Application whose code was gone.
+func pendingDestroy(r *db.Rollout, name string) bool {
+	return r != nil && r.Status == "running" && slices.ContainsFunc(r.Items, func(it *db.RolloutItem) bool {
+		return it.Application == name && it.Prune && !db.ItemFinished(it.Status)
+	})
 }
 
 // evaluation is what a project's current commits mean for its Applications.

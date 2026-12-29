@@ -308,7 +308,8 @@ syncPolicy:
 The rule can come in the same pull request: it is the current manifest. Removed units that depended on
 another removed unit are destroyed first. A rejected destroy leaves the resources in the cloud. Later
 rollouts show it as rejected without planning again, and "Retry" plans it again. If the code comes back,
-the Application starts over with a first apply.
+the Application starts over with a first apply. If it comes back before its destroy ended, a new rollout
+replaces the one that was destroying it and plans the Application as usual.
 
 With code in another repository, merging there first can delete a unit while its manifest still points to
 it. Moving a unit to another directory without updating `source.path` reads as deleting it. Protect
