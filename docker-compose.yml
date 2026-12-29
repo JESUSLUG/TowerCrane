@@ -74,9 +74,6 @@ services:
       GITHUB_REDIRECT_URI: ${GITHUB_REDIRECT_URI:-http://localhost:8080/api/v1/auth/callback}
       # Comment on merged pull requests (see docs/GITHUB_APP_SETUP.md).
       TOWERCRANE_PR_COMMENTS: ${TOWERCRANE_PR_COMMENTS:-false}
-      # Patience with the provider registry (see docs/RUNNER.md).
-      TF_REGISTRY_CLIENT_TIMEOUT: ${TF_REGISTRY_CLIENT_TIMEOUT:-60}
-      TF_REGISTRY_DISCOVERY_RETRY: ${TF_REGISTRY_DISCOVERY_RETRY:-3}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

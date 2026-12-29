@@ -52,8 +52,6 @@ docker compose exec postgres psql -U towercrane -c '\password towercrane'
 |---|---|---|
 | `TOWERCRANE_ENGINES` | `opentofu,terragrunt` | Engines this TowerCrane offers: see [below](#engines-and-versions) |
 | `TOWERCRANE_RUN_TIMEOUT` | `2h` | How long one command may run |
-| `TF_REGISTRY_CLIENT_TIMEOUT` | `60` with docker compose, else the engine's (`10`) | Seconds the engine waits for each request to the provider registry |
-| `TF_REGISTRY_DISCOVERY_RETRY` | `3` with docker compose, else the engine's (`1`) | Times it tries again when such a request fails |
 | `TOWERCRANE_BIND_ADDR` | all interfaces | Where the API listens |
 | `TOWERCRANE_TOFU_BIN`, `TOWERCRANE_TERRAGRUNT_BIN` | from the `PATH` | Path of each binary |
 | `WORKSPACE_DIR` | a temporary folder | Where repositories are cloned and local states are kept (`/workspaces`, a volume, with compose) |
@@ -84,6 +82,30 @@ into a clear message.
 - An Application that needs an engine that isn't enabled fails before running anything, even if the binary is
   installed. If it is enabled but not installed, the server also warns at startup.
 - Before removing an engine, make sure no Application still uses it: it couldn't be planned or destroyed.
+
+## The engine's own variables
+
+OpenTofu and Terragrunt have environment variables of their own. They aren't TowerCrane settings, but the ones set
+for the server reach the engine, except credentials and `TF_VAR_*`. For example, if `init` fails with
+`could not query provider registry` on a slow network, these are
+[OpenTofu's](https://opentofu.org/docs/cli/config/environment-variables/):
+
+| OpenTofu variable | OpenTofu's default | |
+|---|---|---|
+| `TF_REGISTRY_CLIENT_TIMEOUT` | `10` | Seconds it waits for each request to the registry |
+| `TF_REGISTRY_DISCOVERY_RETRY` | `1` | Times it tries again when such a request fails |
+
+- **On a machine**, set them in `backend/.env`.
+- **With docker compose**, set them in a `docker-compose.override.yml` next to `docker-compose.yml`, which compose
+  reads on its own:
+
+```yaml
+services:
+  backend:
+    environment:
+      TF_REGISTRY_CLIENT_TIMEOUT: 60
+      TF_REGISTRY_DISCOVERY_RETRY: 3
+```
 
 ## Cloud endpoints
 
