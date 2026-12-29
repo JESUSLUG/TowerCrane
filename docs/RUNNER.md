@@ -85,10 +85,11 @@ into a clear message.
 
 ## The engine's own variables
 
-OpenTofu and Terragrunt have environment variables of their own. They aren't TowerCrane settings, but the ones set
-for the server reach the engine, except credentials and `TF_VAR_*`. For example, if `init` fails with
-`could not query provider registry` on a slow network, these are
-[OpenTofu's](https://opentofu.org/docs/cli/config/environment-variables/):
+This section collects variables that don't belong to TowerCrane: they are from the engines TowerCrane is tested with.
+The ones set for the server reach the engine, except credentials and `TF_VAR_*`.
+
+If `init` fails with `could not query provider registry` on a slow network, these
+[OpenTofu variables](https://opentofu.org/docs/cli/config/environment-variables/) help:
 
 | OpenTofu variable | OpenTofu's default | |
 |---|---|---|
