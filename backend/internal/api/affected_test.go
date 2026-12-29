@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -210,5 +211,62 @@ func TestNothingToDeploy(t *testing.T) {
 	old["project.yaml"] = strings.Replace(files["project.yaml"], "[aws]", "[]", 1)
 	if !run("web", nil, items, "project.yaml") {
 		t.Error("a cloud account was added to the project: the failed one may work now")
+	}
+}
+
+// What each commit affects, whatever else was already pending.
+func TestAffectedBy(t *testing.T) {
+	head := "apiVersion: towercrane.io/v1alpha1\nkind: "
+	app := func(name, spec string) string {
+		return head + "Application\nmetadata:\n  name: " + name + "\nspec:\n  source:\n    path: " + name + "\n" + spec
+	}
+	files := map[string]string{
+		"vpc.yaml": app("vpc", ""),
+		"web.yaml": app("web", "  syncPolicy:\n    dependsOn: [vpc]\n"),
+		"dns.yaml": app("dns", "    repo: acme/code\n"),
+		"bad.yaml": app("bad", ""),
+	}
+	// bad never ended well: every rollout plans it again.
+	settled := map[string]db.Settled{"vpc": {ConfigSHA: "c1", SourceSHA: "c1"}, "web": {ConfigSHA: "c1", SourceSHA: "c1"}, "dns": {ConfigSHA: "c1", SourceSHA: "s1"}}
+	ev := &evaluation{configRepo: "acme/cfg", configHead: "c3", before: func(file, _ string) (string, error) { return files[file], nil }}
+	for _, a := range manifest.LoadIn(files, manifest.Layout{}).Apps {
+		in := appInputs{App: a, Files: files, Settled: settled[a.Metadata.Name], CodeRepo: "acme/cfg", CodeHead: "c3"}
+		if a.Metadata.Name == "dns" {
+			in.CodeRepo, in.CodeHead = "acme/code", "s2"
+		}
+		ev.inputs = append(ev.inputs, in)
+	}
+	if len(ev.inputs) != 4 {
+		t.Fatalf("Applications: %+v", ev.inputs)
+	}
+	changes := map[string][]string{
+		"acme/cfg c1 c2":  {"vpc/main.tf"}, // the code of vpc, deleted
+		"acme/cfg c2 c3":  {"web/main.tf", "README.md"},
+		"acme/cfg c0 c3":  {"README.md"},
+		"acme/code s1 s2": {"dns/main.tf"},
+	}
+	ev.changes = func(repo, base, head string) ([]string, error) {
+		files, ok := changes[repo+" "+base+" "+head]
+		if !ok {
+			return nil, errors.New("github down")
+		}
+		return files, nil
+	}
+	for _, c := range []struct {
+		repo, since, sha, want string
+	}{
+		{"acme/cfg", "c1", "c2", "vpc web"},
+		{"acme/cfg", "c2", "c3", "web"},
+		{"acme/cfg", "c0", "c3", ""},
+		{"acme/code", "s1", "s2", "dns"},
+		{"acme/other", "o1", "o2", ""},
+		{"acme/cfg", "", "c3", "bad dns vpc web"},   // the first commit
+		{"acme/cfg", "c9", "c3", "bad dns vpc web"}, // unknown: said to be safe
+	} {
+		got := ev.affectedBy(db.RolloutCommit{SHA: c.sha, Since: c.since}, c.repo)
+		slices.Sort(got)
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s %s..%s affects %q, want %q", c.repo, c.since, c.sha, got, c.want)
+		}
 	}
 }

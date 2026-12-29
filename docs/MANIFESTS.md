@@ -417,6 +417,9 @@ When a rollout is waiting for a "yes" to an Application and you plan it again, t
 If you approve the older plan before the new one is ready, the older one is applied and the new one can't be approved:
 it was made before that apply. Plan again to see what is left to change.
 
+Planning again an Application that ended badly in the latest rollout (failed, blocked, rejected, discarded or skipped) puts it
+back in that rollout, if the new plan waits for a "yes" or has no changes. The ones that were skipped go on after it.
+
 ### Status of an Application
 
 | Status | Its latest operation |
