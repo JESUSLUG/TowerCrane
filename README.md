@@ -169,6 +169,8 @@ Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md)
   container, so the code can read other workspaces. Only connect repositories whose merges you trust. Workers
   that isolate them are planned as an option ([#31](https://github.com/JESUSLUG/TowerCrane/issues/31)); running
   without them will still be supported. See [docs/RUNNER.md](./docs/RUNNER.md#no-isolation).
+- **Only AWS for now.** AWS is the only cloud provider you can connect in **Integrations → Cloud providers**.
+  Support for others is planned.
 - **Polling, not webhooks.** TowerCrane checks GitHub every 3 minutes (`TOWERCRANE_POLL_INTERVAL`) instead
   of receiving webhooks, so it needs no public URL. The cost is up to one interval of delay after a merge
   (**Refresh** skips it). The webhook endpoint exists but is paused and untested.
