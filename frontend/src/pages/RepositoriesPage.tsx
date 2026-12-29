@@ -160,12 +160,12 @@ export function RepositoriesPage() {
             search
               ? 'No repositories match your search'
               : activeTab === 'available'
-                ? 'No available repositories'
+                ? 'No more repositories to connect'
                 : 'No connected repositories yet'
           }
           description={
             activeTab === 'available'
-              ? 'Repositories the TowerCrane GitHub App can access show up here. Connect GitHub from Integrations.'
+              ? 'Repositories the TowerCrane GitHub App can access and that aren\'t connected yet show up here. If one is missing, give the app access to it on GitHub.'
               : isAdmin
                 ? 'Connect a repository from the "Connect new" tab to get started.'
                 : 'Ask a TowerCrane admin to connect a repository.'

@@ -80,7 +80,7 @@ Restart the backend.
    Selecting repositories is how you connect specific repos.
 3. GitHub sends you back to TowerCrane, which asks before connecting the account. Connect only the ones you know:
    anyone can install a public app.
-4. **Repositories → Connect new** now lists every repo the app can see. Connect your project's repositories:
+4. **Repositories → Connect new** now lists every repo the app can see that isn't connected yet. Connect your project's repositories:
    the one with `project.yaml` (configuration) and its code repositories. The project appears in **Projects**
    on its own.
 
