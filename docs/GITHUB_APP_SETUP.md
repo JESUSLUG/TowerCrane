@@ -109,26 +109,34 @@ Only declared Applications are checked. The PR check is off by default; enable i
 ### Comments on merged pull requests
 
 With `TOWERCRANE_PR_COMMENTS=true` (off by default), TowerCrane comments on the pull request whose merge it
-processed:
+processed when an Application the merge affects:
 
-- when a plan is ready and waits for approval;
-- when everything finished, applied or not.
+- waits for approval (the comment says so when the plan is a destroy);
+- fails or isn't applied: blocked, rejected, discarded, or skipped because of one it depends on.
+
+It also comments when all of them ended, applied automatically or after an approval. It doesn't wait for the rest of the rollout.
+If one that failed or was discarded is planned again or retried, it comments how that goes too.
+
+The merge affects the Applications whose code or manifest it changed, and the ones that depend on them (`dependsOn`). Others that
+were already failing are planned again too, but not mentioned.
 
 A comment lists each Application the merge affects, its result and links to its plan and apply (each operation has its own page). It never includes
 the plan or an error, only the project and Application names: anyone who can read the repository reads the comment.
 
 - **Permission**: change the GitHub App's *Pull requests* to **Read and write**, then accept it in the
   installation (GitHub → Settings → Applications → your app → Review request). Without it TowerCrane works the
-  same and logs that it can't comment. No restart is needed: a denied comment is tried again once with a new token.
+  same and logs that it can't comment. No restart is needed.
+- **If GitHub fails**, the comment is tried again after a minute, then less and less often (at most an hour apart), until a day
+  after the rollout ended. Each outcome is commented once per merge, also after a restart.
 - A commit pushed without a pull request gets no comment.
 - **Links** use `FRONTEND_URL`: it must be an address your team can open.
   Someone who is not signed in reaches the linked page after signing in.
 - TowerCrane processes the latest commit of the default branch. If two pull requests are merged between two polls,
-  only the last one gets the comment, and its plan covers both.
-- If another merge comes before a plan is approved, the newer plan replaces it: the older pull request gets no
-  further comments, and its links show the plan as it ended.
-- Planning an Application again while it waits for approval doesn't comment again: the final comment links to the plan
-  that was applied.
+  only the last one gets the comment, about what both changed.
+- If another merge comes while an Application waits for approval, or after it failed or was discarded, it is planned again and
+  the links of the older comments show the plans as they ended. If the new merge affects that Application too, its own pull
+  request gets the comments from then on; if not, the older one still does, until it is applied.
+- Planning an Application again while it waits for approval doesn't comment again.
 
 ## 6. Add the Floci AWS account
 

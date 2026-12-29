@@ -48,6 +48,7 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		repo    *models.Repository
 		rollout string
 		plan    *db.Operation
+		said    chan string // comments on the pull request
 	}
 	newPlanOf := func(s *scenario, prune bool) *db.Operation {
 		s.t.Helper()
@@ -84,10 +85,16 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 			}
 		})
 		s := &scenario{t: t, repo: repo, oh: NewOperationHandler(ops, repos, users, integrations, NewGitHubAccess(nil, users))}
-		NewRolloutEngine(s.oh, store, repos)
+		s.said = make(chan string, 50)
+		NewRolloutEngine(s.oh, store, repos).comment = func(_ *db.Rollout, _ db.RolloutCommit, news []*db.RolloutItem) error {
+			for _, it := range news {
+				s.said <- it.Application + " " + it.Status
+			}
+			return nil
+		}
 		s.plan = newPlanOf(s, prune)
 		finish(s, s.plan, true, true, "Waiting for the first plan")
-		r := &db.Rollout{RepositoryID: repo.ID, CommitSHA: "abc", Items: []*db.RolloutItem{
+		r := &db.Rollout{RepositoryID: repo.ID, CommitSHA: "abc", Commits: []db.RolloutCommit{{RepositoryID: repo.ID, SHA: "abc", Applications: []string{"vpc"}}}, Items: []*db.RolloutItem{
 			{Application: "vpc", Status: db.ItemAwaitingYes, Prune: prune},
 			{Application: "web", Position: 1, DependsOn: []string{"vpc"}}}}
 		if err := store.Create(r); err != nil {
@@ -95,9 +102,6 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		}
 		r.Items[0].PlanOpID = s.plan.ID
 		if err := store.UpdateItem(r.Items[0]); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.SetAnnounced(r.Items[0], r.Items[0].AnnounceKey()); err != nil {
 			t.Fatal(err)
 		}
 		s.rollout = r.ID
@@ -149,9 +153,6 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		if vpc.PlanOpID != b.ID || vpc.Status != db.ItemAwaitingYes || vpc.Message != "Waiting for the second plan" || web.PlanOpID != "" {
 			t.Fatalf("after planning again: %+v %+v", vpc, web)
 		}
-		if vpc.Announced != vpc.AnnounceKey() {
-			t.Errorf("the same wait would be commented again: %q", vpc.Announced)
-		}
 		apply(s, b)
 		ends(s, db.ItemApplied, true)
 	})
@@ -172,6 +173,81 @@ func TestRolloutFollowsNewPlan(t *testing.T) {
 		}
 		s.oh.planResolved(b.ID, nil)
 		ends(s, db.ItemDiscarded, false)
+	})
+	// The plan was discarded and the rollout ended; someone plans again.
+	discarded := func(t *testing.T) *scenario {
+		t.Helper()
+		s := start(t, false)
+		if ok, err := ops.ClaimConfirmation(s.plan.ID, "Discarded"); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		s.oh.planResolved(s.plan.ID, nil)
+		ends(s, db.ItemDiscarded, false)
+		return s
+	}
+	hears := func(s *scenario, want string) {
+		s.t.Helper()
+		select {
+		case got := <-s.said:
+			if got != want {
+				s.t.Fatalf("said %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			s.t.Fatalf("didn't say %q", want)
+		}
+	}
+	t.Run("planned again after it was discarded", func(t *testing.T) {
+		s := discarded(t)
+		hears(s, "vpc discarded")
+		b := newPlan(s)
+		finish(s, b, true, true, "Waiting again")
+		hears(s, "vpc awaiting_yes")
+		if r, vpc, web := get(s); r.Status != "running" || vpc.PlanOpID != b.ID || web.Status != db.ItemWaiting {
+			t.Fatalf("the rollout should go on: %s %+v %+v", r.Status, vpc, web)
+		}
+		apply(s, b)
+		hears(s, "vpc applied")
+		ends(s, db.ItemApplied, true)
+	})
+	t.Run("without changes after it was discarded", func(t *testing.T) {
+		s := discarded(t)
+		hears(s, "vpc discarded")
+		finish(s, newPlan(s), false, false, "No changes")
+		hears(s, "vpc no_changes")
+		ends(s, db.ItemNoChanges, true)
+	})
+	t.Run("planned again after its apply failed", func(t *testing.T) {
+		s := start(t, false)
+		hears := func(want string) { t.Helper(); hears(s, want) }
+		if ok, err := ops.ClaimConfirmation(s.plan.ID, "Confirmed"); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		s.oh.planResolved(s.plan.ID, &db.Operation{ID: uuid.NewString(), Status: "failed", Error: "boom"})
+		hears("vpc failed")
+		b := newPlan(s)
+		finish(s, b, true, true, "Waiting again")
+		hears("vpc awaiting_yes")
+		apply(s, b)
+		hears("vpc applied")
+		ends(s, db.ItemApplied, true)
+	})
+	t.Run("what a discarded one doesn't follow", func(t *testing.T) {
+		s := discarded(t)
+		finish(s, newPlan(s), true, false, "Apply blocked")
+		finish(s, newPlanOf(s, true), true, true, "A destroy")
+		emergency := newPlan(s)
+		emergency.Emergency = true
+		finish(s, emergency, true, true, "Emergency")
+		if r, vpc, _ := get(s); r.Status != "done" || vpc.Status != db.ItemDiscarded || vpc.PlanOpID != s.plan.ID {
+			t.Fatalf("it should stay discarded: %s %+v", r.Status, vpc)
+		}
+		if err := store.Create(&db.Rollout{RepositoryID: s.repo.ID, CommitSHA: "def", Items: []*db.RolloutItem{{Application: "vpc", Status: db.ItemApplied}}}); err != nil {
+			t.Fatal(err)
+		}
+		finish(s, newPlan(s), true, true, "Waiting")
+		if _, vpc, _ := get(s); vpc.Status != db.ItemDiscarded {
+			t.Fatalf("only the latest rollout goes on: %+v", vpc)
+		}
 	})
 	t.Run("no changes", func(t *testing.T) {
 		s := start(t, false)

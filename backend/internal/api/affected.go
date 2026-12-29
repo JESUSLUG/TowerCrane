@@ -69,7 +69,13 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 		}
 	}
 
-	// Dependents of planned Applications are planned too, transitively.
+	addDependents(inputs, reasons)
+	return reasons
+}
+
+// addDependents gives a reason to everything that depends, directly or not,
+// on an Application that has one: its inputs may change.
+func addDependents(inputs []appInputs, reasons map[string]planReason) {
 	for {
 		added := false
 		for _, in := range inputs {
@@ -86,7 +92,7 @@ func affectedApps(inputs []appInputs, configRepo, configHead string, changes cha
 			}
 		}
 		if !added {
-			return reasons
+			return
 		}
 	}
 }
@@ -226,14 +232,20 @@ func (e *evaluation) newFor(in appInputs, it *db.RolloutItem) bool {
 	if it.Prune {
 		in.Settled.SourceSHA = in.CodeHead // its code is still gone
 	}
-	if why, err := touchesSince(in, e.configRepo, e.configHead, e.changes, e.before, true); err != nil || why != "" {
+	return e.changed(in, e.configHead)
+}
+
+// changed reports whether something about an Application is different since
+// in.Settled: its plan, what decides over it, or what may unblock it.
+func (e *evaluation) changed(in appInputs, configHead string) bool {
+	if why, err := touchesSince(in, e.configRepo, configHead, e.changes, e.before, true); err != nil || why != "" {
 		return true
 	}
-	if e.projectFile == "" || in.Settled.ConfigSHA == e.configHead {
+	if e.projectFile == "" || in.Settled.ConfigSHA == configHead {
 		return false
 	}
 	// What may unblock it, such as a cloud account added to the project.
-	files, err := e.changes(e.configRepo, in.Settled.ConfigSHA, e.configHead)
+	files, err := e.changes(e.configRepo, in.Settled.ConfigSHA, configHead)
 	if err != nil {
 		return true
 	}
@@ -246,4 +258,39 @@ func (e *evaluation) newFor(in appInputs, it *db.RolloutItem) bool {
 	}
 	_, policy := manifest.Changes(old, in.Files[e.projectFile])
 	return policy
+}
+
+// affectedBy lists the Applications a commit of a repository affects, directly
+// or through dependsOn, compared with the one handled before it. What can't be
+// compared counts as affected.
+func (e *evaluation) affectedBy(c db.RolloutCommit, repo string) []string {
+	reasons := map[string]planReason{}
+	for _, in := range e.inputs {
+		head := e.configHead
+		switch {
+		case c.Since == "":
+			reasons[in.App.Metadata.Name] = "nothing to compare with"
+			continue
+		case sameRepo(repo, e.configRepo):
+			// Code in another repository didn't change with this commit.
+			head, in.CodeHead, in.CodeErr = c.SHA, c.SHA, nil
+			in.Settled = db.Settled{ConfigSHA: c.Since, SourceSHA: c.SHA}
+		case sameRepo(repo, in.CodeRepo):
+			in.CodeHead = c.SHA
+			in.Settled = db.Settled{ConfigSHA: head, SourceSHA: c.Since}
+		default:
+			continue
+		}
+		if e.changed(in, head) {
+			reasons[in.App.Metadata.Name] = "changed"
+		}
+	}
+	addDependents(e.inputs, reasons)
+	names := []string{}
+	for _, in := range e.inputs {
+		if reasons[in.App.Metadata.Name] != "" {
+			names = append(names, in.App.Metadata.Name)
+		}
+	}
+	return names
 }

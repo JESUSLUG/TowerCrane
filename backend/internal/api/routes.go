@@ -45,7 +45,8 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 	operationHandler.projects = projectStore
 	repoHandler.projects = projectStore
 	if PRCommentsEnabled() {
-		rollouts.announce = NewPRCommenter(repoStore, projectStore, gh).Announce
+		rollouts.comment = NewPRCommenter(repoStore, projectStore, gh).Comment
+		go rollouts.RetryComments(context.Background())
 	}
 	// Projects come from Project manifests (kind: Project).
 	projectSync := NewProjectSync(projectStore, repoStore, snapshots, gh, userStore)

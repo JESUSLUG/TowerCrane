@@ -26,8 +26,11 @@ type RolloutEngine struct {
 	ops       *OperationHandler
 	store     *db.RolloutStore
 	repoStore *db.RepositoryStore
-	// announce comments a rollout on its pull requests; nil: disabled.
-	announce func(*db.Rollout)
+	// comment tells the pull request of a commit how its Applications are
+	// going; nil: disabled. See prcomment.go.
+	comment  func(r *db.Rollout, c db.RolloutCommit, news []*db.RolloutItem) error
+	telling  sync.Mutex               // one at a time, so nothing is said twice
+	retellAt map[string]*commentRetry // comments that failed, by commit
 
 	mu        sync.Mutex
 	locks     map[string]*sync.Mutex
@@ -66,7 +69,7 @@ type codeHead struct{ Repo, SHA string }
 // prunes are the Applications whose code is gone: their item plans a
 // destroy instead (see prune.go).
 //
-// commits are the new commits that started it (see prcomment.go).
+// commits are the ones to comment about (see prcomment.go).
 func (e *RolloutEngine) Start(repo *models.Repository, sha string, apps []*manifest.Application,
 	reasons map[string]planReason, codeHeads map[string]codeHead, prunes map[string]pruneItem, commits []db.RolloutCommit) bool {
 	if len(apps) == 0 {
@@ -124,6 +127,7 @@ func (e *RolloutEngine) Advance(rolloutID string) {
 	// right away: that advancer re-reads the rollout after each item, so it
 	// sees whatever changed (a retry, a reorder, a resume).
 	if !e.claimAdvance(rolloutID) {
+		e.tell(rolloutID, false) // it may be running a long plan: what changed is told now
 		return
 	}
 	for {
@@ -133,14 +137,12 @@ func (e *RolloutEngine) Advance(rolloutID string) {
 		repo, plan, it := e.startNext(rolloutID)
 		if plan == nil {
 			e.releaseAdvance(rolloutID) // under the lock: a later change starts a new advancer
-			news := e.takeNews(rolloutID)
 			unlock()
-			if news != nil {
-				e.announce(news)
-			}
+			e.tell(rolloutID, false)
 			return
 		}
 		unlock()
+		go e.tell(rolloutID, false) // what already ended doesn't wait for this plan
 
 		e.ops.runWith(plan, repo, runOptions{auto: true})
 
@@ -153,37 +155,6 @@ func (e *RolloutEngine) Advance(rolloutID string) {
 		}
 		unlock()
 	}
-}
-
-// takeNews returns the rollout when there is something new to comment on its
-// pull requests: a plan that waits for a "yes", or the end of the rollout.
-// It marks it as commented, so it is said at most once. Nothing is said of a
-// superseded rollout: the newer one covers its changes. Called with the
-// rollout lock held, when nothing else can move.
-func (e *RolloutEngine) takeNews(rolloutID string) *db.Rollout {
-	if e.announce == nil {
-		return nil
-	}
-	r, err := e.store.Get(rolloutID)
-	if err != nil || len(r.Commits) == 0 || r.Status == "superseded" {
-		return nil
-	}
-	news := false
-	for _, it := range r.Items {
-		key := it.AnnounceKey()
-		if it.Status == db.ItemUnchanged || it.Announced == key || (it.Status != db.ItemAwaitingYes && r.Status != "done") {
-			continue
-		}
-		if err := e.store.SetAnnounced(it, key); err != nil {
-			log.Printf("rollout %s: %v", rolloutID, err)
-			return nil
-		}
-		news = true
-	}
-	if !news {
-		return nil
-	}
-	return r
 }
 
 func (e *RolloutEngine) claimAdvance(rolloutID string) bool {
@@ -385,10 +356,10 @@ func (e *RolloutEngine) onPlanResolved(planID string, apply *db.Operation) {
 }
 
 // storePlan stores a finished plan's result. When the rollout was waiting for
-// a "yes" to an older plan of the same Application ("Plan again"), it goes on
-// with this one.
+// a "yes" to an older plan of the same Application ("Plan again"), or it hadn't
+// ended well there, it goes on with this one.
 func (e *RolloutEngine) storePlan(plan *db.Operation) error {
-	rolloutID, err := e.store.AwaitingYes(plan.RepositoryID, plan.Application)
+	rolloutID, err := e.store.WaitsFor(plan)
 	if err != nil {
 		return err
 	}
@@ -398,8 +369,8 @@ func (e *RolloutEngine) storePlan(plan *db.Operation) error {
 	unlock := e.lock(rolloutID)
 	err = e.store.ReplacePlan(e.ops.operationStore, rolloutID, plan, firstLines(plan.PolicyNote, 2))
 	unlock()
-	if err == nil && !plan.HasChanges {
-		go e.Advance(rolloutID) // nothing to wait for: its dependents may start
+	if err == nil {
+		go e.Advance(rolloutID) // without changes, its dependents may start
 	}
 	return err
 }
