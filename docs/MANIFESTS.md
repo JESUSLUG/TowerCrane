@@ -404,6 +404,15 @@ what blocked a plan), nothing happens until there is a new plan:
 | **Refresh → Plan again** in the Application | member of that Application | That Application | Waits for a "yes" |
 | The next merge with something to deploy | - | What it affects, and what hasn't ended well yet | Applied |
 
+When a rollout is waiting for a "yes" to an Application and you plan it again, the rollout goes on with the new plan:
+
+| The new plan | The rollout |
+|---|---|
+| Waits for a "yes" | Waits for this one; the older plan can't be approved any more. Once it is applied, the Applications that depend on it start |
+| Is discarded | Skips the Applications that depend on it |
+| Has no changes | Has nothing to wait for: the older plan is retired and the Applications that depend on it start |
+| Fails, or the policy blocks it | Keeps waiting for the older plan, which can still be approved |
+
 ### Status of an Application
 
 | Status | Its latest operation |

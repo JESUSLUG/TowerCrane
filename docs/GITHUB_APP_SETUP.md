@@ -127,6 +127,8 @@ the plan or an error, only the project and Application names: anyone who can rea
   only the last one gets the comment, and its plan covers both.
 - If another merge comes before a plan is approved, the newer plan replaces it: the older pull request gets no
   further comments, and its links show the plan as it ended.
+- Planning an Application again while it waits for approval doesn't comment again: the final comment links to the plan
+  that was applied.
 
 ## 6. Add the Floci AWS account
 

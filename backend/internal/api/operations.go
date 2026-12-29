@@ -43,6 +43,10 @@ type OperationHandler struct {
 	// discarded (apply = nil).
 	onPlanResolved func(planID string, apply *db.Operation)
 
+	// storePlan stores a plan's result through the rollout engine, which may
+	// be waiting for an older plan of the same Application.
+	storePlan func(plan *db.Operation) error
+
 	// locks are the admins' emergency stops (see locks.go).
 	locks *db.LockStore
 
@@ -370,6 +374,13 @@ func (oh *OperationHandler) planResolved(planID string, apply *db.Operation) {
 	}
 }
 
+func (oh *OperationHandler) setPlanResult(plan *db.Operation) error {
+	if oh.storePlan != nil {
+		return oh.storePlan(plan)
+	}
+	return oh.operationStore.SetPlanResult(plan)
+}
+
 // runOptions tweaks how an operation is executed.
 type runOptions struct {
 	// auto marks operations TowerCrane started on its own after a merge: a
@@ -564,7 +575,9 @@ func (oh *OperationHandler) afterPlan(plan *db.Operation, repo *models.Repositor
 	// Its result is stored before it shows as finished, so nobody sees a
 	// finished plan without knowing whether it has changes or waits.
 	finish := func() {
-		oh.operationStore.SetPlanResult(plan)
+		if err := oh.setPlanResult(plan); err != nil {
+			log.Printf("operation %s: failed to store the plan's result: %v", plan.ID, err)
+		}
 		oh.complete(plan, "success", result.Output, "")
 	}
 	plan.HasChanges = result.HasChanges

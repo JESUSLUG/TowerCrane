@@ -37,7 +37,8 @@ React single-page app. Plans and applies run either as child processes of the se
    changed, when it never ended well, or when something it depends on is planned. The rest is "unchanged". A
    merge with nothing to deploy (`access`, `syncPolicy`, descriptions) starts no rollout. (`affected.go`)
 5. **Rollout.** The rollout engine starts Applications in dependency order (`dependsOn`, then the rollout
-   order); if a dependency fails or is rejected, its dependents are skipped. An applied Application whose
+   order); if a dependency fails or is rejected, its dependents are skipped. If an Application that waits for a
+   "yes" is planned again by hand, the rollout follows the new plan. An applied Application whose
    code is gone (nothing left in `source.path`) gets a destroy plan with the code of its last apply; one
    whose manifest was removed is only orphaned (listed in the alerts). (`rollout.go`, `prune.go`)
 6. **Policy.** Before planning, the diff is checked against the Application's `editScope` (files and HCL

@@ -318,20 +318,28 @@ func (os *OperationStore) UpdatePlan(id string, plan string) error {
 	return err
 }
 
+// supersededNote is the policy note of a plan another one replaced.
+const supersededNote = "Superseded by a newer plan"
+
 // SetPlanResult records what a successful plan found and what the policy
-// decided. A plan that awaits confirmation supersedes any older plan of the
-// same environment that was still waiting.
+// decided. A plan that awaits confirmation, or that finds nothing to change,
+// supersedes any older plan of the same Application that was still waiting.
 func (os *OperationStore) SetPlanResult(op *Operation) error {
+	return os.setPlanResult(op, nil)
+}
+
+// setPlanResult runs also, if any, in the same transaction.
+func (os *OperationStore) setPlanResult(op *Operation, also func(*sql.Tx) error) error {
 	tx, err := os.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if op.AwaitingConfirmation {
+	if op.AwaitingConfirmation || !op.HasChanges {
 		if _, err := tx.Exec(`UPDATE operations SET awaiting_confirmation = FALSE,
-			policy_note = 'Superseded by a newer plan'
+			policy_note = $4
 			WHERE repository_id = $1 AND application = $2 AND awaiting_confirmation AND id <> $3`,
-			op.RepositoryID, op.Application, op.ID); err != nil {
+			op.RepositoryID, op.Application, op.ID, supersededNote); err != nil {
 			return err
 		}
 	}
@@ -339,6 +347,11 @@ func (os *OperationStore) SetPlanResult(op *Operation) error {
 		policy_note = NULLIF($3, ''), plan_file = NULLIF($4, ''), plan_sha256 = NULLIF($6, '') WHERE id = $5`,
 		op.HasChanges, op.AwaitingConfirmation, op.PolicyNote, op.PlanFile, op.ID, op.PlanSHA256); err != nil {
 		return err
+	}
+	if also != nil {
+		if err := also(tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
