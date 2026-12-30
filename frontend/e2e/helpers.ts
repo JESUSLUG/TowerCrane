@@ -22,6 +22,9 @@ export async function firstProject(page: Page): Promise<string> {
   return (await card.getAttribute('href'))!
 }
 
+/** The button of a project's alerts. */
+export const alertsBell = (page: Page) => page.getByRole('button', { name: /alert/i })
+
 /** The text of the newest toast. */
 export async function lastToast(page: Page) {
   const toast = page.locator('[aria-live="polite"]').getByRole('status').or(page.locator('[aria-live="polite"]').getByRole('alert')).last()

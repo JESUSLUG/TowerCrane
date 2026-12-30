@@ -1,0 +1,6 @@
+apiVersion: towercrane.io/v1alpha1
+kind: Project
+metadata:
+  name: job
+spec:
+  cloudAccounts: [floci]

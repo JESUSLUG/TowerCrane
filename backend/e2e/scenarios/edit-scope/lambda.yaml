@@ -1,0 +1,24 @@
+# Only parts of the code may change; those are applied on their own.
+apiVersion: towercrane.io/v1alpha1
+kind: Application
+metadata:
+  name: lambda
+spec:
+  source:
+    path: lambda
+  variables:
+    name: e2e-edit-scope
+  editScope:
+    rules:
+      # Of the function, only its environment and its description...
+      - files: ["lambda/main.tf"]
+        blocks: ["resource.aws_lambda_function.this"]
+        attributes: ["environment", "description"]
+      # ...the locals, but not what they change in the function...
+      - files: ["lambda/main.tf"]
+        blocks: ["local.*"]
+      # ...and any other function, in its own file.
+      - files: ["lambda/extra*.tf"]
+        blocks: ["resource.aws_lambda_function.*"]
+  syncPolicy:
+    apply: auto

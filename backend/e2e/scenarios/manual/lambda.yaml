@@ -1,0 +1,14 @@
+# Everything is allowed, and always waits for a "yes".
+apiVersion: towercrane.io/v1alpha1
+kind: Application
+metadata:
+  name: lambda
+spec:
+  source:
+    path: lambda
+  variables:
+    name: e2e-manual
+  editScope:
+    all: true
+  syncPolicy:
+    apply: manual

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { firstProject, lastToast, present, watchErrors } from './helpers'
+import { alertsBell, firstProject, lastToast, present, watchErrors } from './helpers'
 
 test.describe('project page', () => {
   let project: string
@@ -10,7 +10,7 @@ test.describe('project page', () => {
 
   test('the alerts bell opens and closes (Esc returns focus, click outside)', async ({ page }) => {
     const errors = watchErrors(page)
-    const bell = page.locator('button[aria-haspopup="dialog"]')
+    const bell = alertsBell(page)
     const panel = page.getByRole('dialog', { name: 'Project alerts' })
     await bell.click()
     await expect(panel).toBeVisible()
@@ -48,11 +48,11 @@ test.describe('project page', () => {
   })
 
   test('Application tabs live in the URL and follow the arrow keys', async ({ page }) => {
-    const groupLink = page.locator('a[href*="/groups/"]').first()
+    const groupLink = page.locator('a[href^="/projects/"][href*="/groups/"]').first()
     if (await present(groupLink, 5000)) {
       await groupLink.click()
     }
-    const app = page.locator('a[href*="/apps/"]').first()
+    const app = page.locator('a[href^="/projects/"][href*="/apps/"]').filter({ visible: true }).first()
     test.skip(!(await present(app)), 'the project has no Applications')
     await page.goto((await app.getAttribute('href'))!)
     const tabs = page.getByRole('tablist', { name: 'Application views' })

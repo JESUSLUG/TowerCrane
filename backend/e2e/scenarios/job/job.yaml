@@ -1,0 +1,11 @@
+apiVersion: towercrane.io/v1alpha1
+kind: Job
+metadata:
+  name: nightly
+spec:
+  application: lambda
+  group: tools
+  apply:
+    schedule: "0 0 1 1 *"
+  destroy:
+    after: 1h

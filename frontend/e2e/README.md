@@ -26,6 +26,17 @@ E2E_EMAIL=admin@example.com E2E_PASSWORD='...' npm run e2e
 - `E2E_BASE_URL` changes the target (default `http://localhost:5173`).
 - `npm run e2e:report` opens the HTML report; failures keep a screenshot and a trace.
 
+## Without starting anything
+
+```bash
+backend/e2e/run.sh web                    # all of them; needs docker, go and tofu
+backend/e2e/run.sh web -g "alerts bell"   # any flag of "playwright test"
+```
+
+It starts a TowerCrane of its own, with example projects, and removes it at the end. This is what CI runs, and the
+only way to run `floci.spec.ts`, which creates and destroys real Lambdas in Floci. See
+[backend/e2e](../../backend/e2e/README.md).
+
 ## Screenshots
 
 `npm run screenshots` takes a dated set of screenshots of the interface for
