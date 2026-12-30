@@ -443,20 +443,23 @@ func grantUser(tx *sql.Tx, userID string, g auth.Grant, by string) error {
 	return err
 }
 
+// GitHubUser is someone who signed in with GitHub.
+type GitHubUser struct{ ID, Login string }
+
 // GitHubUsers lists who signed in with GitHub, to read their teams again.
-func (s *UserStore) GitHubUsers() ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM users WHERE github_id IS NOT NULL AND removed_at IS NULL`)
+func (s *UserStore) GitHubUsers() ([]GitHubUser, error) {
+	rows, err := s.db.Query(`SELECT id, COALESCE(NULLIF(github_login, ''), email) FROM users WHERE github_id IS NOT NULL AND removed_at IS NULL`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []GitHubUser
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var u GitHubUser
+		if err := rows.Scan(&u.ID, &u.Login); err != nil {
 			return nil, err
 		}
-		out = append(out, id)
+		out = append(out, u)
 	}
 	return out, rows.Err()
 }
