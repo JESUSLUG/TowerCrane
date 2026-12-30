@@ -207,7 +207,8 @@ code, the tests and this documentation.
 
 - **What I do.** I decide what gets built and how it should behave, and I test it hard myself. Then the AI does another
   round of QA, in the hope that it sees something I didn't. I ask for changes when something isn't right, and I merge every
-  change. The mistakes that get through are my responsibility, not the AI's.
+  change. I don't read every line of code: I check what it does more than how it's written. The mistakes that get through
+  are my responsibility, not the AI's.
 - **What that means for you.** There may be bugs that neither the AI, the tests nor I have seen. I do part of the QA
   myself, by using TowerCrane and with an AWS account that is only for testing this project. The AI does another round,
   when I ask for it, against an AWS emulator.
