@@ -47,7 +47,9 @@ if [ "${1:-}" = web ]; then
 elif [ "${1:-}" = floci ]; then
   shift
   # Without them the tests are skipped, and that would look like a pass.
-  command -v tofu terragrunt >/dev/null || { echo "tofu and terragrunt are needed" >&2; exit 1; }
+  for engine in tofu terragrunt; do
+    command -v "$engine" >/dev/null || { echo "$engine is needed" >&2; exit 1; }
+  done
   go test -count=1 -run Floci -v ./internal/cloud ./internal/api "$@"
 else
   go test -count=1 -timeout 20m ./e2e "$@"

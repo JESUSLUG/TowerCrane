@@ -12,6 +12,7 @@ on:
       - frontend/**
       - docker-compose.yml
       - .github/workflows/e2e.yml
+      - .github/install-engines.sh
   workflow_dispatch:
 
 permissions:
