@@ -1,0 +1,31 @@
+# editScope says what may change; syncPolicy, how each change is applied.
+apiVersion: towercrane.io/v1alpha1
+kind: Application
+metadata:
+  name: lambda
+spec:
+  source:
+    path: lambda
+  variables:
+    name: e2e-both
+  editScope:
+    rules:
+      - files: ["lambda/*.tf"]
+        blocks: ["resource.aws_lambda_function.*", "local.*"]
+  syncPolicy:
+    apply: manual
+    rules:
+      - when:
+          actions: [update]
+          resources: ["aws_lambda_function.this"]
+          attributes: ["environment"]
+        apply: auto
+      - when:
+          actions: [update]
+          resources: ["aws_lambda_function.this"]
+          attributes: ["memory_size"]
+        apply: reject
+      - when:
+          actions: [delete, replace]
+          resources: ["aws_lambda_function.*"]
+        apply: reject

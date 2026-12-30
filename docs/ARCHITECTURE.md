@@ -104,3 +104,6 @@ For the MVP, TowerCrane polls GitHub for new default-branch commits every `TOWER
 
 Go 1.26, Gin, PostgreSQL 16, go-github, HCL; React 18, TypeScript, Vite, Tailwind CSS, Zustand,
 React Router. End-to-end tests use Playwright (`frontend/e2e`).
+
+[`backend/e2e`](../backend/e2e/README.md) tests all of it together: a real TowerCrane that deploys Lambdas with OpenTofu
+to Floci, a local AWS emulator.

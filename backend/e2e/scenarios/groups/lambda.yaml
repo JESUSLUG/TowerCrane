@@ -1,0 +1,20 @@
+# The same code in two groups, first sandbox and then prod.
+apiVersion: towercrane.io/v1alpha1
+kind: Application
+metadata:
+  name: lambda
+spec:
+  groups: [sandbox, prod]
+  source:
+    path: lambda
+  variables:
+    name: e2e-groups
+  editScope:
+    all: true
+  syncPolicy:
+    apply: auto
+    rules:
+      - when:
+          actions: [update]
+          attributes: ["memory_size"]
+        apply: reject
