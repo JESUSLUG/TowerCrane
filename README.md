@@ -1,6 +1,12 @@
 # TowerCrane
 <img width="1024" alt="TowerCrane — GitOps for Infrastructure as Code" src="docs/assets/towercrane-logo.png" />
 
+This project is a labor of love. I know there are similar tools, and I probably didn't search well enough to find one that
+worked the way I wanted. So I decided to build it, with a lot of AI and a lot of testing, around the needs I keep running
+into while using it for my own projects.
+
+> **Before you start reading, read this:** [About this project and how I used AI](#about-this-project-and-how-i-used-ai)
+
 TowerCrane is an early, open-source and self-hosted project that aims to bring a GitOps workflow to infrastructure as code.
 
 The idea is to keep your OpenTofu or Terragrunt code as it is, and add a few YAML manifests that describe what TowerCrane should manage, where to apply it, in which order and when a person should say "yes". Those manifests can live next to the code (in `.towercrane/`) or in a configuration repository of their own. After a merge on the default branch, TowerCrane tries to plan only what the merge affects, checks the plan against that policy, and then applies it or waits for an approver.
@@ -86,7 +92,9 @@ To block the memory instead of asking, see [the full example](./docs/MANIFESTS.m
   account, state, history and approvals; `dependsOn` and `after:` set the order.
 - **Your state, your code**: the code says where the state goes, as usual (`backend`, or Terragrunt's `remote_state`).
   TowerCrane refuses to run when two Applications use the same state or when it moved. Local states can be committed
-  to git for you.
+  to git for you (off by default). **Careful**: a state can hold passwords, keys and other sensitive data in plain text,
+  a common risk of local states. Once in git, anyone who can read the repository can read them, and they stay in its
+  history. If you're not sure what yours holds, use a remote state. See [Local state in git](./docs/MANIFESTS.md#local-state-in-git).
 - **Rollouts**: only what a commit affects is planned; confirming applies exactly the saved plan.
 - **Jobs**: ephemeral Applications brought up and destroyed on a schedule.
 - **Engines**: whoever installs TowerCrane chooses which engines it offers (`TOWERCRANE_ENGINES`). A project
@@ -191,3 +199,20 @@ Built with Go, Gin, PostgreSQL, React, TypeScript and Tailwind; developed and te
 [MIT](./LICENSE)
 
 TowerCrane is an independent project, not affiliated with or endorsed by the projects it works with.
+
+## About this project and how I used AI
+
+It's obvious when you see thousands of lines in a few days: **almost all of TowerCrane is written by AI**, including the
+code, the tests and this documentation.
+
+- **What I do.** I decide what gets built and how it should behave, and I test it hard myself. Then the AI does another
+  round of QA, in the hope that it sees something I didn't. I ask for changes when something isn't right, and I merge every
+  change. The mistakes that get through are my responsibility, not the AI's.
+- **What that means for you.** There may be bugs that neither the AI, the tests nor I have seen. I do part of the QA
+  myself, by using TowerCrane and with an AWS account that is only for testing this project. The AI does another round,
+  when I ask for it, against an AWS emulator.
+- **What AI doesn't do.** TowerCrane has no AI in it when it runs: it doesn't read your code or your plans, and it doesn't
+  decide what is applied. Your manifests, your policy and your people do.
+
+If you find something wrong, or something that looks copied from another project, please
+[open an issue](https://github.com/JESUSLUG/TowerCrane/issues).
