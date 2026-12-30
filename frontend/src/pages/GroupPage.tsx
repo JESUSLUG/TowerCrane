@@ -13,7 +13,8 @@ import { CodeBlock } from '../components/ui/CodeBlock'
 import { timeAgo } from '../lib/utils'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
-import { RefreshButton } from '../components/RefreshButton'
+import { useRefresh } from '../hooks/useRefresh'
+import { RefreshMenu } from '../components/RefreshMenu'
 import { RolloutPanel } from '../components/RolloutPanel'
 import { useAuth } from '../hooks/useAuth'
 import { atLeast, can, canSomewhere } from '../lib/roles'
@@ -31,6 +32,8 @@ export function GroupPage() {
   const isAdmin = atLeast(user?.role, 'admin')
   const canApply = (app: string) => can(user, 'approver', repo_id, app)
   const { map, error, refreshing, loading, reload: load } = useResourceMap(repo_id)
+
+  const { busy, refresh } = useRefresh(repo_id, { onDone: () => setTimeout(load, 2000) })
 
   const lock = useLocks(repo_id).ofGroup(group_name)
   const group = map?.groups?.find((g) => g.name === group_name)
@@ -81,10 +84,21 @@ export function GroupPage() {
             actions={
               <>
                 {isAdmin && !lock && <LockButton repoId={repo_id} target={{ scope: 'group', name: group.name }} />}
-                <RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />
+                {canSomewhere(user, 'member', repo_id) && (
+                  <RefreshMenu
+                    title="All apps"
+                    allChecked
+                    // The ones of a Job aren't deployed by a merge.
+                    options={apps
+                      .filter((a) => a.lifecycle !== 'job' && can(user, 'member', repo_id, a.name))
+                      .map((a) => ({ id: a.name, label: a.app }))}
+                    busy={busy}
+                    // All of them: the group, with the ones added since this page was loaded.
+                    onRefresh={(ids, all) => refresh(all ? { group: [group_name] } : { application: ids }, ids)}
+                  />
+                )}
               </>
             }
-            actionsNote={canSomewhere(user, 'member', repo_id) && 'Refresh covers every Application of the project, not only this group'}
           />
 
           <LockBanner repoId={repo_id} lock={lock} page="group" isAdmin={isAdmin} />

@@ -71,8 +71,9 @@ func TestCommentWhatTheMergeAffects(t *testing.T) {
 		files[name+"/main.tf"] = "# " + name + "\n"
 	}
 	// What each commit changed. c1 is where everything but broken was applied.
-	history := []string{"c1", "c2", "c3", "c4", "c5"}
-	changed := map[string]string{"c2": "vpc/main.tf", "c3": "broken/main.tf", "c4": "dns/main.tf", "c5": "broken/main.tf"}
+	history := []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"}
+	changed := map[string]string{"c2": "vpc/main.tf", "c3": "broken/main.tf", "c4": "dns/main.tf", "c5": "broken/main.tf",
+		"c6": "vpc/main.tf", "c7": "web/main.tf", "c8": "dns/main.tf", "c9": dir + "/new.yaml"}
 	head := "c1"
 	real := http.DefaultTransport
 	defer func() { http.DefaultTransport = real }()
@@ -187,7 +188,7 @@ func TestCommentWhatTheMergeAffects(t *testing.T) {
 	}
 
 	head = "c3"
-	if res, err := h.RefreshApp(context.Background(), repo, "broken"); err != nil || !res.Processing {
+	if res, err := h.RefreshApps(context.Background(), repo, appSelection{Apps: []string{"broken"}}); err != nil || !res.Processing {
 		t.Fatalf("Refresh of broken: %+v %v", res, err)
 	}
 	ends("Refresh of what c3 changed", "c3: broken failed")
@@ -268,4 +269,55 @@ func TestCommentWhatTheMergeAffects(t *testing.T) {
 	head = "c5"
 	h.onDefaultBranchCommit(repo, "c5")
 	ends("a merge after a rollout that didn't end well", "c5: broken failed", "x: vpc failed web skipped")
+
+	// Only what a person chose, among the changes of vpc, web and dns.
+	refresh := func(sel appSelection, processing, needsProject bool, says string) {
+		t.Helper()
+		res, err := h.RefreshApps(context.Background(), repo, sel)
+		if err != nil || res.Processing != processing || res.NeedsProject != needsProject || !strings.HasPrefix(res.Message, says) {
+			t.Fatalf("Refresh of %v %q: %+v %v, want %q", sel.Apps, sel.Groups, res, err, says)
+		}
+	}
+	plannedAt := func(app string) string {
+		t.Helper()
+		latest, err := store.ListByRepository(repo.ID, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range latest[0].Items {
+			if it.Application == app {
+				return it.SourceSHA
+			}
+		}
+		return ""
+	}
+	head = "c8"
+	refresh(appSelection{Apps: []string{"web"}}, false, true, "web has changes, but it depends on others")
+	refresh(appSelection{Apps: []string{"web", "vpc"}}, true, false, "New changes in web, vpc: planning them")
+	ends("Refresh of two of the three", "c8: vpc failed web skipped")
+	if got := plannedAt("dns"); got != "c5" {
+		t.Fatalf("dns wasn't chosen, but it was planned at %s", got)
+	}
+	noGroup := []string{""}
+	refresh(appSelection{Groups: noGroup, Can: func(app string) bool { return app != "dns" }}, false, false, "Already up to date")
+	refresh(appSelection{Groups: []string{"other"}}, false, false, "No Applications to refresh")
+	refresh(appSelection{Groups: noGroup}, true, false, "New changes in dns: planning it")
+	ends("Refresh of the ones without group", "c8: dns failed")
+
+	// Only the manifests: nothing is planned, and the poll still handles c9.
+	files[dir+"/new.yaml"] = strings.ReplaceAll(files[dir+"/dns.yaml"], "dns", "new")
+	files["new/main.tf"] = "# new\n"
+	head = "c9"
+	for _, says := range []string{"Manifests updated", "Manifests already up to date"} {
+		if res, err := h.RefreshManifests(context.Background(), repo); err != nil || res.Processing || !strings.HasPrefix(res.Message, says) {
+			t.Fatalf("Refresh of the manifests: %+v %v, want %q", res, err, says)
+		}
+	}
+	refresh(appSelection{Apps: []string{"new"}}, false, true, "new has changes that need a new rollout")
+	if _, err := h.RefreshApps(context.Background(), repo, appSelection{Apps: []string{"gone"}}); err == nil {
+		t.Fatal("Refresh of an Application that isn't there")
+	}
+	if isNew, _, err := repos.ClaimCommit(repo.ID, "c9"); err != nil || !isNew {
+		t.Fatalf("a partial Refresh took c9 from the poll: %v", err)
+	}
 }

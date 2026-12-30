@@ -37,8 +37,13 @@ test.describe('project page', () => {
     await expect(page.locator('main a[href^="/projects/"]').first().getByLabel('Engine')).toBeVisible()
   })
 
-  test('Refresh answers with a toast', async ({ page }) => {
+  test('Refresh of the manifests answers with a toast', async ({ page }) => {
     await page.getByRole('button', { name: 'Refresh' }).click()
+    const menu = page.getByRole('dialog', { name: 'Refresh' })
+    await expect(menu.getByRole('checkbox', { name: /Manifests/ })).toBeChecked()
+    await expect(menu.getByRole('checkbox', { name: /Apps of these groups/ })).not.toBeChecked()
+    await menu.getByRole('button', { name: 'Refresh' }).click()
+    await expect(menu).toBeHidden()
     await expect(await lastToast(page)).toContainText(/\([0-9a-f]{7}\)|failed/i)
   })
 

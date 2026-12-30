@@ -223,10 +223,10 @@ export function TeamPage() {
         actions={
           <Button variant="secondary" onClick={refresh} loading={refreshing} title="Read every project.yaml and the members of the GitHub teams now">
             {!refreshing && <RefreshCw className="h-4 w-4" />}
-            Refresh
+            Refresh permissions
           </Button>
         }
-        actionsNote="Refresh covers the permissions of every project"
+        actionsNote="Reads every project.yaml and who is in each GitHub team"
       />
 
       {error && <Alert className="mb-6">{error}</Alert>}
@@ -359,7 +359,7 @@ export function TeamPage() {
                 description={
                   <>
                     Each project gives its roles to teams in its <code className="font-mono">project.yaml</code>, with a pull request. Changes of
-                    members in GitHub arrive within 15 minutes, or right away with Refresh.
+                    members in GitHub arrive within 15 minutes, or right away with Refresh permissions.
                   </>
                 }
               />

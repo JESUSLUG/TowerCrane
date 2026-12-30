@@ -202,12 +202,31 @@ export const integrationAPI = {
 export interface RefreshResult {
   commit_sha: string
   processing: boolean
+  /** Some of what was chosen can only be deployed by refreshing the whole project. */
+  needs_project?: boolean
   message: string
 }
 
+/** What to refresh; nothing set = the whole project. */
+export interface RefreshParams {
+  /** Plan everything again, even if nothing changed. */
+  force?: true
+  /** Only read the manifests, without planning anything. */
+  manifests?: true
+  /** Only these Applications (instance names). */
+  application?: string[]
+  /** Only the Applications of these groups ('' = the ones without group). */
+  group?: string[]
+}
+
 export const repoAPI = {
-  /** Check GitHub now. force re-plans the current commit even if already handled; application only deploys that one. */
-  async refresh(repoId: string, params: { force?: true; application?: string } = {}): Promise<RefreshResult> {
+  /** Check GitHub now instead of waiting for the next poll. */
+  async refresh(repoId: string, { force, manifests, application = [], group = [] }: RefreshParams = {}): Promise<RefreshResult> {
+    const params = new URLSearchParams()
+    if (force) params.set('force', 'true')
+    if (manifests) params.set('manifests', 'true')
+    application.forEach((a) => params.append('application', a))
+    group.forEach((g) => params.append('group', g))
     const res = await axios.post(`${API_URL}/repositories/${repoId}/refresh`, {}, { params, headers: authHeaders() })
     return res.data
   },
