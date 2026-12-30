@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/db"
@@ -42,13 +43,10 @@ func teamRefreshHandler(repos *db.RepositoryStore, projects *ProjectSync, member
 			}
 		})
 		unread, err := members.syncAll(ctx)
-		switch {
-		case err != nil:
+		if err != nil {
 			problems = append(problems, "couldn't read the members of the teams")
-		case unread == 1:
-			problems = append(problems, "couldn't read the GitHub teams of 1 person: if it goes on, they have to sign in again")
-		case unread > 1:
-			problems = append(problems, fmt.Sprintf("couldn't read the GitHub teams of %d people: if it goes on, they have to sign in again", unread))
+		} else if len(unread) > 0 {
+			problems = append(problems, fmt.Sprintf("couldn't read the GitHub teams of %s: if it goes on, they have to sign in with GitHub again", strings.Join(unread, ", ")))
 		}
 
 		out := []string{}

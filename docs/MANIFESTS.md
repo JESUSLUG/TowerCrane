@@ -843,6 +843,9 @@ in one group, give it `read-only` on the project and `approver` on the group.
 - **Teams and their members are managed in GitHub.** TowerCrane reads who is in them when someone signs in
   with GitHub, and every 15 minutes. Someone who signs in with a password has no teams. If the organization restricts
   OAuth apps, [approve TowerCrane there](./GITHUB_OAUTH_SETUP.md#3-organization-access) first.
+- **If GitHub refuses to list someone's teams**, what those teams give them stops counting until they can be read again.
+  **Refresh permissions** on the Team page names them: if it goes on, they have to sign in with GitHub again. Permissions
+  given to the person directly still count.
 - **With an error** (a group that doesn't exist, for example), the pull request's check fails (with
   `TOWERCRANE_PR_CHECKS`). If it is merged anyway,
   the project's alerts show it and the last valid permissions stay.
