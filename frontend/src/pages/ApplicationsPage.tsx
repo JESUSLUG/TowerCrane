@@ -16,10 +16,11 @@ import { CommitRef } from '../components/ui/CommitRef'
 import { MetaLine } from '../components/ui/MetaLine'
 import { StatusBadge } from '../components/ui/StatusBadge'
 import { ApplicationMeta } from '../components/ApplicationMeta'
-import { RefreshButton } from '../components/RefreshButton'
+import { RefreshMenu } from '../components/RefreshMenu'
 import { timeAgo } from '../lib/utils'
 import { RefreshingHint } from '../components/RefreshingHint'
 import { useResourceMap } from '../hooks/useResourceMap'
+import { useRefresh } from '../hooks/useRefresh'
 import { useProject } from '../hooks/useProject'
 import { RolloutPanel } from '../components/RolloutPanel'
 import type { MapApplication } from '../api/resourceMap'
@@ -45,9 +46,19 @@ export function ApplicationsPage() {
     reloadProject()
   }
 
+  const { busy, refresh } = useRefresh(repo_id, { onDone: () => setTimeout(load, 2000) })
+
   const apps = map?.applications ?? []
   const groups = map?.groups ?? []
   const ungrouped = apps.filter((a) => !a.group)
+
+  // Every group is the whole project: also what needs a new rollout, such as a new Application.
+  const onRefresh = (ids: string[], all: boolean) => {
+    if (all) return refresh({}, 'project')
+    if (ids.length === 0) return refresh({ manifests: true })
+    const chosen = apps.filter((a) => ids.includes(a.group ?? '') && a.lifecycle !== 'job' && can(user, 'member', repo_id, a.name))
+    return refresh({ group: ids }, chosen.map((a) => a.name))
+  }
 
   return (
     <Layout>
@@ -116,10 +127,20 @@ export function ApplicationsPage() {
                 <SlidersHorizontal className="h-4 w-4" /> Settings
               </Button>
             )}
-            <RefreshButton repoId={repo_id} onProcessing={() => setTimeout(load, 2000)} />
+            {canSomewhere(user, 'member', repo_id) && (
+              <RefreshMenu
+                always={{ label: 'Manifests', description: 'Projects, groups and Applications as declared in git' }}
+                title="Apps of these groups"
+                options={[
+                  ...groups.map((g) => ({ id: g.name, label: g.name, count: apps.filter((a) => a.group === g.name).length })),
+                  ...(ungrouped.length > 0 ? [{ id: '', label: 'Without group', count: ungrouped.length }] : []),
+                ].map(({ count, ...o }) => ({ ...o, hint: `${count} app${count === 1 ? '' : 's'}` }))}
+                busy={busy}
+                onRefresh={onRefresh}
+              />
+            )}
           </>
         }
-        actionsNote={canSomewhere(user, 'member', repo_id) && 'Refresh covers the manifests and code of every Application'}
       />
 
       {project && (

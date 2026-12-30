@@ -29,6 +29,8 @@ const (
 	// <role> on any part of the project: the handler shows or runs only that
 	// part (a Job is checked again on its Application).
 	onPart = " on part of the project"
+	// <role> on everything in the group qa.
+	onGroup = " on the group qa"
 	// <role> on the whole project.
 	onProject = " on the project"
 )
@@ -61,10 +63,14 @@ var routeRules = map[string]string{
 	"GET /repositories/:repo_id/protection":                  "read-only" + onProject,
 	"POST /repositories/:repo_id/refresh":                    "member" + onPart,
 	"POST /repositories/:repo_id/refresh?application=ecr@qa": "member" + onApp,
-	"POST /repositories/:repo_id/refresh?force=true":         "approver" + onProject,
-	"POST /repositories/:repo_id/operations/plan":            "member" + onApp,
-	"POST /repositories/:repo_id/jobs/:job/run":              "approver" + onPart,
-	"POST /rollouts/:rollout_id/items/:application/retry":    "approver" + onApp,
+	"POST /repositories/:repo_id/refresh?application=ecr@qa&application=vpc@qa": "member" + onGroup,
+	"POST /repositories/:repo_id/refresh?group=qa":                              "member" + onPart,
+	"POST /repositories/:repo_id/refresh?group=qa&group=prod":                   "member" + onProject,
+	"POST /repositories/:repo_id/refresh?manifests=true":                        "member" + onPart,
+	"POST /repositories/:repo_id/refresh?force=true":                            "approver" + onProject,
+	"POST /repositories/:repo_id/operations/plan":                               "member" + onApp,
+	"POST /repositories/:repo_id/jobs/:job/run":                                 "approver" + onPart,
+	"POST /rollouts/:rollout_id/items/:application/retry":                       "approver" + onApp,
 
 	"POST /repositories/:repo_id/operations/apply":         adminOnly,
 	"POST /repositories/:repo_id/operations/destroy":       adminOnly,
@@ -271,6 +277,9 @@ func TestRoutePermissions(t *testing.T) {
 				needs, scope, _ := strings.Cut(rule, " ")
 				ok := role == "admin" || (sees && auth.Role(role).AtLeast(auth.Role(needs)))
 				if " "+scope == onProject && where != "all" && where != "project" {
+					ok = false
+				}
+				if " "+scope == onGroup && where == "app" {
 					ok = false
 				}
 				if ok == denied {

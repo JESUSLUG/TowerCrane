@@ -382,15 +382,22 @@ lock doesn't follow it.
 
 ### Refresh
 
-It reads the manifests and the code now, and plans what changed:
+It reads the manifests and the code now, and plans what changed in what you choose:
 
-| Where | Plans |
-|---|---|
-| The project, or any of its groups | Everything that changed in the project |
-| An Application | Only that one, followed by the ones that depend on it |
+| Where | What you choose | Plans |
+|---|---|---|
+| The project, **Refresh** | Nothing: only the manifests are read | Nothing. The page shows the new manifests |
+| | Some groups | What changed in the Applications of those groups |
+| | Every group | Everything that changed in the project |
+| A group, **Refresh** | Its Applications (all of them, unless you uncheck some) | What changed in those |
+| An Application, **Refresh app** | - | What changed in that one |
 
-In an Application, the changes of the others wait for the next poll. If it depends on another one that also has changes,
-nothing is planned and TowerCrane says so: refresh the project to deploy them in order.
+What you choose is followed by the Applications that depend on it. The changes of the others wait for the next poll.
+
+Unless you refresh every group, TowerCrane plans nothing for these, and says so. Refresh the whole project to deploy them:
+
+- An Application that depends on another one that also has changes and that you didn't choose.
+- What needs a new rollout: a new Application, a change in its `dependsOn`, or a destroy.
 
 ### Planning again
 
@@ -401,8 +408,8 @@ what blocked a plan), nothing happens until there is a new plan:
 |---|---|---|---|
 | **Retry** or **Plan** in the rollout | approver of that Application | That Application, and the ones skipped because of another | Applied |
 | **Plan** in the Application | member of that Application | That Application | Waits for a "yes" |
-| **Refresh → Plan again** in the project or a group | approver of the whole project | Every Application of the project | Applied |
-| **Refresh → Plan again** in the Application | member of that Application | That Application | Waits for a "yes" |
+| **Refresh → Plan again** in the project, with every group | approver of the whole project | Every Application of the project | Applied |
+| **Refresh → Plan again** with some groups or Applications | member of those Applications | Those Applications | Waits for a "yes" |
 | The next merge with something to deploy | - | What it affects, and what hasn't ended well yet | Applied |
 
 When a rollout is waiting for a "yes" to an Application and you plan it again, the rollout goes on with the new plan:
@@ -743,7 +750,7 @@ What each change in the manifests does:
 | `spec.access`, descriptions, labels, `display` | Nothing |
 
 A merge that plans nothing starts no rollout: TowerCrane uses the new manifests from then on, and **Refresh** says there is
-nothing to deploy. A plan that waits for a "yes" keeps waiting, and one that failed waits for a **Retry** or for a merge with
+nothing to deploy (with only **Manifests** checked, just that they were updated). A plan that waits for a "yes" keeps waiting, and one that failed waits for a **Retry** or for a merge with
 something to deploy.
 
 ## Engines
@@ -840,7 +847,7 @@ in one group, give it `read-only` on the project and `approver` on the group.
   `TOWERCRANE_PR_CHECKS`). If it is merged anyway,
   the project's alerts show it and the last valid permissions stay.
 - **Whoever can merge `project.yaml` can give permissions** on the project: protect it with `CODEOWNERS`.
-- The Team page shows what each team has and the file it comes from. Its **Refresh** button reads every `project.yaml` and
+- The Team page shows what each team has and the file it comes from. Its **Refresh permissions** button reads every `project.yaml` and
   the members of the teams right away, and says what is wrong if a rule can't be applied. It never starts a plan.
 
 **Admins are global**, so a project can't name them. The server config does, with GitHub logins, emails or teams:
