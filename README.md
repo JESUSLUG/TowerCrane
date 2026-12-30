@@ -1,13 +1,13 @@
 # TowerCrane
 <img width="1024" alt="TowerCrane — GitOps for Infrastructure as Code" src="docs/assets/towercrane-logo.png" />
 
+TowerCrane is an early, open-source and self-hosted project that aims to bring a GitOps workflow to infrastructure as code.
+
 This project is a labor of love, made with passion and because I enjoy this kind of thing. I know there are similar tools,
 and I probably didn't search well enough to find one that worked the way I wanted. So I decided to build it, with a lot of
 AI and a lot of testing, around the needs I keep running into while using it for my own projects.
 
 > **Before you start reading, read this:** [About this project and how I used AI](#about-this-project-and-how-i-used-ai)
-
-TowerCrane is an early, open-source and self-hosted project that aims to bring a GitOps workflow to infrastructure as code.
 
 The idea is to keep your OpenTofu or Terragrunt code as it is, and add a few YAML manifests that describe what TowerCrane should manage, where to apply it, in which order and when a person should say "yes". Those manifests can live next to the code (in `.towercrane/`) or in a configuration repository of their own. After a merge on the default branch, TowerCrane tries to plan only what the merge affects, checks the plan against that policy, and then applies it or waits for an approver.
 
