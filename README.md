@@ -1,9 +1,9 @@
 # TowerCrane
 <img width="1024" alt="TowerCrane — GitOps for Infrastructure as Code" src="docs/assets/towercrane-logo.png" />
 
-This project is a labor of love. I know there are similar tools, and I probably didn't search well enough to find one that
-worked the way I wanted. So I decided to build it, with a lot of AI and a lot of testing, around the needs I keep running
-into while using it for my own projects.
+This project is a labor of love, made with passion and because I enjoy this kind of thing. I know there are similar tools,
+and I probably didn't search well enough to find one that worked the way I wanted. So I decided to build it, with a lot of
+AI and a lot of testing, around the needs I keep running into while using it for my own projects.
 
 > **Before you start reading, read this:** [About this project and how I used AI](#about-this-project-and-how-i-used-ai)
 
