@@ -1,0 +1,7 @@
+apiVersion: towercrane.io/v1alpha1
+kind: Group
+metadata:
+  name: prod
+spec:
+  cloudAccount: floci
+  after: [sandbox] # promotion: only once sandbox was applied

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { firstProject, lastToast, present, watchErrors } from './helpers'
+import { alertsBell, firstProject, lastToast, present, watchErrors } from './helpers'
 
 /**
  * The emergency cloud account switch of a group, end to end: validation,
@@ -45,7 +45,7 @@ test('emergency account switch: validate, switch, show, go back', async ({ page 
 
     // It shows in the bell, which also offers the way back.
     await page.goto(project)
-    await page.locator('button[aria-haspopup="dialog"]').click()
+    await alertsBell(page).click()
     const panel = page.getByRole('dialog', { name: 'Project alerts' })
     await expect(panel).toContainText(`${group} runs with ${target}`)
     await panel.getByRole('button', { name: /^Back to / }).click()

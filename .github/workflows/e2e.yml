@@ -1,0 +1,118 @@
+name: E2E
+
+# A real TowerCrane that deploys Lambdas with OpenTofu to Floci, a local AWS
+# emulator (see backend/e2e/README.md). It uses no secrets, so it also runs on
+# pull requests from forks.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - backend/**
+      - frontend/**
+      - docker-compose.yml
+      - .github/workflows/e2e.yml
+      - .github/install-engines.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to the same branch cancels the run still going.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.plugin-cache
+
+jobs:
+  # Every test of scenarios_test.go, so a new one runs without adding it here.
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.tests.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tests
+        run: |
+          tests=$(sed -n 's/^func \(Test[A-Za-z0-9_]*\)(t \*testing\.T).*/\1/p' backend/e2e/*_test.go | jq -Rnc '[inputs]')
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
+
+  # One job per scenario: each has its own result and can be run again alone.
+  scenario:
+    needs: list
+    name: ${{ matrix.test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.list.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/cache@v4
+        with:
+          path: .plugin-cache
+          key: plugins-${{ hashFiles('backend/e2e/scenarios/lambda/.terraform.lock.hcl') }}
+      - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      - name: Install the engines of the Dockerfile
+        run: .github/install-engines.sh opentofu
+      - run: backend/e2e/run.sh -v -run '^${{ matrix.test }}$'
+
+  # The backend's own tests that need Floci. They download no provider.
+  backend-floci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Install the engines of the Dockerfile
+        run: .github/install-engines.sh opentofu terragrunt
+      - run: backend/e2e/run.sh floci
+        env:
+          TF_PLUGIN_CACHE_DIR: ''
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: .plugin-cache
+          key: plugins-${{ hashFiles('backend/e2e/scenarios/lambda/.terraform.lock.hcl') }}
+      - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      - name: Install the engines of the Dockerfile
+        run: .github/install-engines.sh opentofu
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Browser tests
+        run: backend/e2e/run.sh web
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 7
