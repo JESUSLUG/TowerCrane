@@ -750,7 +750,7 @@ What each change in the manifests does:
 | `spec.access`, descriptions, labels, `display` | Nothing |
 
 A merge that plans nothing starts no rollout: TowerCrane uses the new manifests from then on, and **Refresh** says there is
-nothing to deploy. A plan that waits for a "yes" keeps waiting, and one that failed waits for a **Retry** or for a merge with
+nothing to deploy (with only **Manifests** checked, just that they were updated). A plan that waits for a "yes" keeps waiting, and one that failed waits for a **Retry** or for a merge with
 something to deploy.
 
 ## Engines
