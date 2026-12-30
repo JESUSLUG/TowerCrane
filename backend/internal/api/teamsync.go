@@ -3,7 +3,8 @@ package api
 import (
 	"context"
 	"log"
-	"sync/atomic"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/JESUSLUG/TowerCrane/backend/internal/auth"
@@ -39,27 +40,31 @@ func (t *TeamSync) Run(ctx context.Context) {
 	}
 }
 
-// syncAll returns how many people's teams could not be read.
-func (t *TeamSync) syncAll(ctx context.Context) (unread int, err error) {
-	ids, err := t.users.GitHubUsers()
+// syncAll returns the GitHub logins of the people whose teams could not be
+// read.
+func (t *TeamSync) syncAll(ctx context.Context) (unread []string, err error) {
+	people, err := t.users.GitHubUsers()
 	if err != nil {
 		log.Printf("teams: %v", err)
-		return 0, err
+		return nil, err
 	}
-	var failed atomic.Int32
-	inParallel(ids, func(_ int, id string) {
+	var mu sync.Mutex
+	inParallel(people, func(_ int, p db.GitHubUser) {
 		if ctx.Err() != nil {
 			return
 		}
-		token, err := t.users.GetGitHubToken(id)
+		token, err := t.users.GetGitHubToken(p.ID)
 		if err != nil {
-			log.Printf("teams: %s: %v", id, err)
+			log.Printf("teams: %s: %v", p.Login, err)
 		}
-		if !t.sync(ctx, id, token) {
-			failed.Add(1)
+		if !t.sync(ctx, p.ID, token) {
+			mu.Lock()
+			unread = append(unread, p.Login)
+			mu.Unlock()
 		}
 	})
-	return int(failed.Load()), nil
+	slices.Sort(unread)
+	return unread, nil
 }
 
 // sync stores the teams a user belongs to. It fails closed: when they can't
