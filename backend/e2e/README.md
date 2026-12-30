@@ -54,4 +54,4 @@ minimum is 5 minutes.
 
 To add one: a folder with its manifests, and a test in [`scenarios_test.go`](scenarios_test.go).
 
-In CI they run in [`e2e.yml`](../../.github/workflows/e2e.yml).
+In CI they run in [`e2e.yml`](../../.github/workflows/e2e.yml), each in its own job.

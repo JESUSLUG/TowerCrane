@@ -26,9 +26,29 @@ env:
   TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.plugin-cache
 
 jobs:
-  scenarios:
+  # Every test of scenarios_test.go, so a new one runs without adding it here.
+  list:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      tests: ${{ steps.tests.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tests
+        run: |
+          tests=$(sed -n 's/^func \(Test[A-Za-z0-9_]*\)(t \*testing\.T).*/\1/p' backend/e2e/*_test.go | jq -Rnc '[inputs]')
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
+
+  # One job per scenario: each has its own result and can be run again alone.
+  scenario:
+    needs: list
+    name: ${{ matrix.test }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.list.outputs.tests) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -41,12 +61,24 @@ jobs:
           key: plugins-${{ hashFiles('backend/e2e/scenarios/lambda/.terraform.lock.hcl') }}
       - run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
       - name: Install the engines of the Dockerfile
+        run: .github/install-engines.sh opentofu
+      - run: backend/e2e/run.sh -v -run '^${{ matrix.test }}$'
+
+  # The backend's own tests that need Floci. They download no provider.
+  backend-floci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: Install the engines of the Dockerfile
         run: .github/install-engines.sh opentofu terragrunt
-      - name: Scenarios
-        run: backend/e2e/run.sh -v
-      - name: Backend tests that need Floci
-        if: ${{ !cancelled() }}
-        run: backend/e2e/run.sh floci
+      - run: backend/e2e/run.sh floci
+        env:
+          TF_PLUGIN_CACHE_DIR: ''
 
   web:
     runs-on: ubuntu-latest
