@@ -29,6 +29,29 @@ Each folder of [`scenarios`](scenarios) is the `.towercrane` folder of a project
 | `groups`     | Two groups in two accounts, `prod` after `sandbox` | `prod` is applied only after `sandbox` |
 | `job`        | A Job that creates and destroys an Application    | Run now, destroy now and the schedule |
 
+Each test merges changes to that code, or to the manifests, and then looks in Floci at whether the Lambda changed.
+What is blocked or rejected must also leave it as it was. All of them but `job` start with a first deploy, which always
+waits for a "yes".
+
+| Scenario     | Change                                             | Result |
+| ------------ | -------------------------------------------------- | ------ |
+| `simple`     | An environment variable                            | Applied |
+|              | Remove one function, then all the code             | Destroyed |
+| `manual`     | An environment variable                            | Waits: applied with a "yes", unchanged with a "no" |
+| `edit-scope` | An allowed attribute                               | Applied |
+|              | Another attribute, directly or through a local     | Blocked |
+|              | That attribute in a file whose rule allows it      | Applied |
+| `both`       | An attribute with `apply: auto`                    | Applied |
+|              | The same, with another that is manual              | Waits: the strictest rule wins |
+|              | An attribute with `apply: reject`, or a new name (it replaces the function) | Rejected |
+|              | The IAM role, outside the `editScope`              | Blocked |
+| `groups`     | An environment variable                            | Applied in `sandbox`, then in `prod` |
+|              | An attribute with `apply: reject`                  | Rejected in `sandbox`, skipped in `prod` |
+
+The Job is run and destroyed by hand first, with a schedule that is a year apart. Then a merge changes the schedule to
+every minute, and the test waits for it to run on its own. Its automatic destroy (`destroy.after`) isn't tested: the
+minimum is 5 minutes.
+
 To add one: a folder with its manifests, and a test in [`scenarios_test.go`](scenarios_test.go).
 
 In CI they run in [`e2e.yml`](../../.github/workflows/e2e.yml).
