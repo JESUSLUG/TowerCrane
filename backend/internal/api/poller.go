@@ -219,6 +219,9 @@ type RefreshResult struct {
 	CommitSHA string `json:"commit_sha"`
 	// Processing is true when TowerCrane started planning the commit.
 	Processing bool `json:"processing"`
+	// NeedsProject: some of the chosen Applications can only be deployed by
+	// refreshing the whole project.
+	NeedsProject bool `json:"needs_project,omitempty"`
 	// Message explains the outcome for the UI.
 	Message string `json:"message"`
 }

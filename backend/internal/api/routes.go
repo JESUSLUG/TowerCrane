@@ -193,7 +193,9 @@ func SetupRoutes(router *gin.Engine, database *sql.DB, app *githubapp.App) {
 // refreshHandler checks a repository for new commits right away;
 // ?force=true ("Plan again") plans the current commit again even if it was
 // handled: like a merge, it applies apply: auto changes without a "yes", so
-// it needs approver on the whole project. ?application= only deploys that one.
+// it needs approver on the whole project. ?application= and ?group= (both can
+// be repeated; an empty group is the Applications without one) only deploy
+// those, and ?manifests=true only reads the manifests.
 func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		repo, err := repoStore.GetRepositoryByID(c.Param("repo_id"))
@@ -201,19 +203,35 @@ func refreshHandler(repoStore *db.RepositoryStore, poller *Poller) gin.HandlerFu
 			c.JSON(404, gin.H{"error": "repository not found"})
 			return
 		}
-		if app := c.Query("application"); app != "" {
+		access := accessFrom(c)
+		sel := appSelection{Apps: c.QueryArray("application"), Groups: c.QueryArray("group"),
+			Can: func(app string) bool { return access.Can(auth.RoleMember, repo.ID, app) }}
+		for _, app := range sel.Apps {
 			if !canUse(c, auth.RoleMember, repo.ID, app, "Application not found") {
 				return
 			}
-			res, err := poller.hooks.RefreshApp(context.WithoutCancel(c.Request.Context()), repo, app)
+		}
+		for _, group := range sel.Groups {
+			if !authorize(c, auth.RoleMember, access.CanInGroup(auth.RoleReadOnly, repo.ID, group), access.CanInGroup(auth.RoleMember, repo.ID, group), "Group not found") {
+				return
+			}
+		}
+		if chosen := len(sel.Apps)+len(sel.Groups) > 0; chosen || c.Query("manifests") == "true" {
+			ctx := context.WithoutCancel(c.Request.Context())
+			var res *RefreshResult
+			if chosen {
+				res, err = poller.hooks.RefreshApps(ctx, repo, sel)
+			} else {
+				res, err = poller.hooks.RefreshManifests(ctx, repo)
+			}
 			if err != nil {
-				c.JSON(502, gin.H{"error": "failed to refresh " + app + ": " + err.Error()})
+				c.JSON(502, gin.H{"error": "failed to refresh: " + err.Error()})
 				return
 			}
 			c.JSON(200, res)
 			return
 		}
-		access, force := accessFrom(c), c.Query("force") == "true"
+		force := c.Query("force") == "true"
 		if force && !access.CanProject(auth.RoleApprover, repo.ID) {
 			c.JSON(403, gin.H{"error": "Plan again needs the approver role on the whole project"})
 			return
