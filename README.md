@@ -179,6 +179,9 @@ Example repositories: [docs/EXAMPLE_REPO_SETUP.md](./docs/EXAMPLE_REPO_SETUP.md)
   without them will still be supported. See [docs/RUNNER.md](./docs/RUNNER.md#no-isolation).
 - **Only AWS for now.** AWS is the only cloud provider you can connect in **Integrations → Cloud providers**.
   Support for others is planned.
+- **AWS accounts connect only with static keys.** You give TowerCrane an access key and its secret (stored encrypted),
+  not an IAM role. These keys don't expire on their own: use a user that is only for TowerCrane, with just the
+  permissions it needs, and rotate them.
 - **Polling, not webhooks.** TowerCrane checks GitHub every 3 minutes (`TOWERCRANE_POLL_INTERVAL`) instead
   of receiving webhooks, so it needs no public URL. The cost is up to one interval of delay after a merge
   (**Refresh** skips it). The webhook endpoint exists but is paused and untested.
