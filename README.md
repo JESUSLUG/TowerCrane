@@ -5,7 +5,8 @@ TowerCrane is an early, open-source and self-hosted project that aims to bring a
 
 This project is a labor of love, made with passion and because I enjoy this kind of thing. I know there are similar tools,
 and I probably didn't search well enough to find one that worked the way I wanted. So I decided to build it, with a lot of
-AI and a lot of testing, around the needs I keep running into while using it for my own projects.
+AI, a bit of my own handiwork and a lot of testing, around the needs I keep running into while using it for my own
+projects.
 
 > **Before you start reading, read this:** [About this project and how I used AI](#about-this-project-and-how-i-used-ai)
 
@@ -210,13 +211,13 @@ code, the tests and this documentation.
 
 - **What I do.** I decide what gets built and how it should behave, and I test it hard myself. Then the AI does another
   round of QA, in the hope that it sees something I didn't. I ask for changes when something isn't right, and I merge every
-  change. I don't read every line of code: I check what it does more than how it's written. The mistakes that get through
-  are my responsibility, not the AI's.
+  change. I try to read the code it generates and change what doesn't convince me, but there is a lot of it and I don't
+  get to every line. The mistakes that get through are my responsibility, not the AI's.
 - **What that means for you.** There may be bugs that neither the AI, the tests nor I have seen. I do part of the QA
   myself, by using TowerCrane and with an AWS account that is only for testing this project. The AI does another round,
   when I ask for it, against an AWS emulator.
 - **What AI doesn't do.** TowerCrane has no AI in it when it runs: it doesn't read your code or your plans, and it doesn't
   decide what is applied. Your manifests, your policy and your people do.
 
-If you find something wrong, or something that looks copied from another project, please
+If you find something wrong, or something that needs a human review, please
 [open an issue](https://github.com/JESUSLUG/TowerCrane/issues).
