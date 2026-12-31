@@ -3,10 +3,10 @@
 
 TowerCrane is an early, open-source and self-hosted project that aims to bring a GitOps workflow to infrastructure as code.
 
-This project is a labor of love, made with passion and because I enjoy this kind of thing. I know there are similar tools,
-and I probably didn't search well enough to find one that worked the way I wanted. So I decided to build it, with a lot of
-AI, a bit of my own handiwork and a lot of testing, around the needs I keep running into while using it for my own
-projects.
+This project is a labor of love, made with passion and because I enjoy this kind of thing. I work on it in the little free
+time I have. I know there are similar tools, and I probably didn't search well enough to find one that worked the way I
+wanted. So I decided to build it, with a lot of AI, a bit of my own handiwork and a lot of testing, around the needs I
+keep running into while using it for my own projects.
 
 > **Before you start reading, read this:** [About this project and how I used AI](#about-this-project-and-how-i-used-ai)
 
@@ -206,8 +206,8 @@ TowerCrane is an independent project, not affiliated with or endorsed by the pro
 
 ## About this project and how I used AI
 
-It's obvious when you see thousands of lines in a few days: **almost all of TowerCrane is written by AI**, including the
-code, the tests and this documentation.
+It's obvious when you see thousands of lines in a few days: **almost all of TowerCrane is written by AI**, although I
+tend to step in myself.
 
 - **What I do.** I decide what gets built and how it should behave, and I test it hard myself. Then the AI does another
   round of QA, in the hope that it sees something I didn't. I ask for changes when something isn't right, and I merge every
